@@ -1,4 +1,4 @@
-"""Ponto de entrada ASGI (FastAPI) com controles OWASP e ciclo de vida moderno."""
+"""Ponto de entrada ASGI (FastAPI) com controles OWASP e exportação CSV agregada."""
 
 import os
 import secrets
@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Query, Request, Response, status
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from fastapi.templating import Jinja2Templates
 from psycopg import Connection
 from psycopg.rows import DictRow
@@ -20,12 +20,16 @@ from app.repositories.especialidades_repo import RepositoryQueryError
 from app.services.relatorio_service import (
     FiltroEspecialidadeInvalidoError,
     carregar_painel,
+    gerar_csv_serie_temporal,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
-_FILTRO_REGEX = r"^$|^(sisreg|dim|esus_reg):[1-9]\d{0,9}$"
+_FILTRO_ESP_REGEX = r"^$|^(sisreg|dim|esus_reg):[1-9]\d{0,9}$"
+_FILTRO_INT_REGEX = r"^$|^[1-9]\d{0,9}$"
+_FILTRO_DATA_REGEX = r"^$|^\d{4}-\d{2}-\d{2}$"
+_AGRUPAMENTO_REGEX = r"^(semana|mes)$"
 
 
 @asynccontextmanager
@@ -53,7 +57,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application = FastAPI(
         title="e-SUS PEC — Painel de Encaminhamentos e Atendimentos",
-        version="0.3.0",
+        version="0.4.0",
         lifespan=lifespan,
         docs_url=None if is_prod else "/docs",
         redoc_url=None if is_prod else "/redoc",
@@ -96,14 +100,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         pool: Annotated[ConnectionPool[Connection[DictRow]], Depends(get_db_pool)],
         especialidade: Annotated[
             str | None,
-            Query(max_length=32, pattern=_FILTRO_REGEX),
+            Query(max_length=32, pattern=_FILTRO_ESP_REGEX),
         ] = None,
+        unidade_saude: Annotated[
+            str | None,
+            Query(max_length=16, pattern=_FILTRO_INT_REGEX),
+        ] = None,
+        data_inicio: Annotated[
+            str | None,
+            Query(max_length=10, pattern=_FILTRO_DATA_REGEX),
+        ] = None,
+        data_fim: Annotated[
+            str | None,
+            Query(max_length=10, pattern=_FILTRO_DATA_REGEX),
+        ] = None,
+        agrupamento: Annotated[
+            str,
+            Query(max_length=10, pattern=_AGRUPAMENTO_REGEX),
+        ] = "semana",
     ) -> HTMLResponse:
-        """Renderiza o painel com dropdown dinâmico e nonce CSP injetado no template."""
+        """Renderiza o painel multidimensional com série semanal/mensal e nonce CSP."""
         csp_nonce: str = request.state.csp_nonce
 
         try:
-            painel = carregar_painel(pool, especialidade)
+            painel = carregar_painel(
+                pool,
+                especialidade,
+                unidade_saude,
+                data_inicio,
+                data_fim,
+                agrupamento,
+            )
         except FiltroEspecialidadeInvalidoError as exc:
             mensagem_erro = str(exc)
             try:
@@ -150,6 +177,59 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "csp_nonce": csp_nonce,
                 },
             )
+
+    @application.get("/exportar.csv", response_class=PlainTextResponse)
+    def exportar_serie_csv(
+        pool: Annotated[ConnectionPool[Connection[DictRow]], Depends(get_db_pool)],
+        especialidade: Annotated[
+            str | None,
+            Query(max_length=32, pattern=_FILTRO_ESP_REGEX),
+        ] = None,
+        unidade_saude: Annotated[
+            str | None,
+            Query(max_length=16, pattern=_FILTRO_INT_REGEX),
+        ] = None,
+        data_inicio: Annotated[
+            str | None,
+            Query(max_length=10, pattern=_FILTRO_DATA_REGEX),
+        ] = None,
+        data_fim: Annotated[
+            str | None,
+            Query(max_length=10, pattern=_FILTRO_DATA_REGEX),
+        ] = None,
+        agrupamento: Annotated[
+            str,
+            Query(max_length=10, pattern=_AGRUPAMENTO_REGEX),
+        ] = "semana",
+    ) -> Response:
+        """Exporta apenas os indicadores agregados por período em CSV (LGPD-safe)."""
+        try:
+            painel = carregar_painel(
+                pool,
+                especialidade,
+                unidade_saude,
+                data_inicio,
+                data_fim,
+                agrupamento,
+            )
+        except FiltroEspecialidadeInvalidoError as exc:
+            return PlainTextResponse(
+                content=str(exc),
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        except RepositoryQueryError as exc:
+            return PlainTextResponse(
+                content=str(exc),
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        conteudo_csv = gerar_csv_serie_temporal(painel)
+        nome_arquivo = f"encaminhamentos_por_{painel['agrupamento']}.csv"
+        return Response(
+            content=conteudo_csv.encode("utf-8"),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{nome_arquivo}"'},
+        )
 
     return application
 

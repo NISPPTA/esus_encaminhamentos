@@ -1,4 +1,4 @@
-"""Testes unitários, segurança OWASP e integração com o banco de testes do e-SUS PEC."""
+"""Testes unitários, segurança OWASP, visão executiva, abas DBA e exportação CSV."""
 
 import secrets
 
@@ -9,6 +9,7 @@ from app.repositories.especialidades_repo import listar_opcoes_dropdown
 from app.services.relatorio_service import (
     FiltroEspecialidadeInvalidoError,
     _parsear_filtro,
+    _sanitizar_celula_csv,
     carregar_painel,
 )
 from fastapi.testclient import TestClient
@@ -56,20 +57,21 @@ def test_sessao_postgresql_somente_leitura(
 def test_carregar_painel_geral_no_backup(
     test_db_pool: ConnectionPool[psycopg.Connection[DictRow]],
 ) -> None:
-    """Consulta o catálogo de especialidades e métricas gerais no banco de testes."""
+    """Consulta o catálogo de especialidades, UBS e série semanal no banco de testes."""
     opcoes = listar_opcoes_dropdown(test_db_pool)
     painel = carregar_painel(test_db_pool, None)
 
     assert isinstance(opcoes, list)
     assert painel["selecionada"] is None
-    assert painel["metricas"]["encaminhamentos_transacional"] >= 0
-    assert painel["metricas"]["atendimentos_transacional_cbo"] >= 0
+    assert painel["agrupamento"] == "semana"
+    assert isinstance(painel["serie_temporal"], list)
+    assert painel["metricas"]["encaminhamentos_solicitados"] >= 0
 
 
-def test_carregar_painel_com_especialidade_sintetica_rollback(
+def test_carregar_painel_com_especialidade_e_serie_semanal_rollback(
     transactional_db_pool: ConnectionPool[psycopg.Connection[DictRow]],
 ) -> None:
-    """Insere especialidade sintética em transação isolada e valida filtragem."""
+    """Valida indicadores executivos, taxa de duplicidade (50%) e série semanal."""
     with transactional_db_pool.connection() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -77,26 +79,84 @@ def test_carregar_painel_com_especialidade_sintetica_rollback(
                 co_seq_dim_especialidade,
                 ds_especialidade
             )
-            VALUES (999991, 'CARDIOLOGIA TESTE PYTEST');
+            VALUES (999991, 'GASTROENTEROLOGIA TESTE PYTEST');
+            """
+        )
+        cur.execute(
+            """
+            INSERT INTO public.tb_dim_tempo (co_seq_dim_tempo, dt_registro)
+            VALUES (999991, DATE '2026-11-25');
+            """
+        )
+        cur.execute(
+            """
+            INSERT INTO public.tb_fat_atd_ind_encaminhamentos (
+                co_seq_fat_atd_ind_encaminham,
+                co_dim_especialidade,
+                co_dim_tempo,
+                nu_cpf_cidadao
+            )
+            VALUES
+                (999991, 999991, 999991, '00000000000'),
+                (999992, 999991, 999991, '00000000000');
             """
         )
 
-    painel = carregar_painel(transactional_db_pool, "dim:999991")
+    painel = carregar_painel(
+        transactional_db_pool,
+        "dim:999991",
+        data_inicio_bruta="2026-11-01",
+        data_fim_bruta="2026-11-30",
+        agrupamento_bruto="semana",
+    )
 
-    assert painel["selecionada"] is not None
-    assert painel["selecionada"]["chave_filtro"] == "dim:999991"
-    assert painel["metricas"]["nome_especialidade_alvo"] == "CARDIOLOGIA TESTE PYTEST"
-    assert painel["metricas"]["encaminhamentos_transacional"] == 0
+    assert painel["metricas"]["encaminhamentos_solicitados"] == 2
+    assert painel["metricas"]["cidadaos_unicos"] == 1
+    assert painel["metricas"]["taxa_duplicidade_pct"] == 50.0
+    assert painel["metricas"]["encaminhamentos_analitico_destino"] == 2
+    assert len(painel["serie_temporal"]) == 1
+    assert painel["serie_temporal"][0]["codigo_iso"] == "2026-W48"
+    assert painel["serie_temporal"][0]["taxa_duplicidade_pct"] == 50.0
 
 
-def test_rota_raiz_e_headers_owasp(client: TestClient) -> None:
-    """Valida renderização HTML, cabeçalhos OWASP e rejeição de query malformada."""
+def test_periodo_invertido_e_exportacao_csv_owasp(
+    test_db_pool: ConnectionPool[psycopg.Connection[DictRow]],
+    client: TestClient,
+) -> None:
+    """Rejeita Data Início > Data Fim, valida CSV agregado e proteção Formula Injection."""
+    with pytest.raises(FiltroEspecialidadeInvalidoError):
+        carregar_painel(
+            test_db_pool,
+            None,
+            data_inicio_bruta="2026-12-10",
+            data_fim_bruta="2026-12-01",
+        )
+
+    assert _sanitizar_celula_csv("=CMD|' /C calc'!A0") == "'=CMD|' /C calc'!A0"
+    assert _sanitizar_celula_csv("  @SUM(A1:A2)") == "'  @SUM(A1:A2)"
+    assert _sanitizar_celula_csv("GASTROENTEROLOGIA") == "GASTROENTEROLOGIA"
+
+    resp_csv = client.get("/exportar.csv", params={"agrupamento": "semana"})
+    assert resp_csv.status_code == 200
+    assert "text/csv" in resp_csv.headers.get("content-type", "")
+    assert "Encaminhamentos_Solicitados;Cidadaos_Unicos;Taxa_Duplicidade_Pct;" in resp_csv.text
+
+
+def test_rota_raiz_abas_e_headers_owasp(client: TestClient) -> None:
+    """Valida renderização das abas Gestão/DBA, cabeçalhos OWASP e rejeição de query."""
     resp_ok = client.get("/")
     assert resp_ok.status_code == 200
+    assert "panel-gestao" in resp_ok.text
+    assert "panel-dba" in resp_ok.text
+    assert "Taxa de Duplicidade" in resp_ok.text
     assert "nonce-" in resp_ok.headers.get("Content-Security-Policy", "")
     assert resp_ok.headers.get("X-Frame-Options") == "DENY"
     assert resp_ok.headers.get("X-Content-Type-Options") == "nosniff"
     assert resp_ok.headers.get("Cross-Origin-Opener-Policy") == "same-origin"
+    assert resp_ok.headers.get("Referrer-Policy") == "no-referrer"
+    assert "no-store" in resp_ok.headers.get("Cache-Control", "")
 
-    resp_invalida = client.get("/", params={"especialidade": "DROP TABLE"})
-    assert resp_invalida.status_code == 422
+    assert client.get("/", params={"especialidade": "DROP TABLE"}).status_code == 422
+    assert client.get("/", params={"unidade_saude": "1 OR 1=1"}).status_code == 422
+    assert client.get("/", params={"data_inicio": "25/11/2026"}).status_code == 422
+    assert client.get("/", params={"agrupamento": "ano"}).status_code == 422

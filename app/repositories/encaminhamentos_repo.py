@@ -1,6 +1,7 @@
-"""Funções de apuração de encaminhamentos e atendimentos sem omissão de linhas."""
+"""Consultas DBA parametrizadas de encaminhamentos, cidadãos únicos e série temporal."""
 
-from typing import TypedDict
+from datetime import date, timedelta
+from typing import Literal, TypedDict
 
 import psycopg
 from psycopg.rows import DictRow
@@ -8,13 +9,32 @@ from psycopg_pool import ConnectionPool, PoolTimeout
 
 from app.repositories.especialidades_repo import OrigemEspecialidade, RepositoryQueryError
 
+type GranularidadeTempo = Literal["semana", "mes"]
+
+
+class FiltroConsulta(TypedDict):
+    """Parâmetros normalizados aplicados nas camadas transacional e analítica."""
+
+    origem: OrigemEspecialidade | None
+    codigo_interno: int | None
+    unidade_saude_id: int | None
+    data_inicio: date | None
+    data_fim: date | None
+    granularidade: GranularidadeTempo
+
 
 class MetricasEspecialidade(TypedDict):
-    """Indicadores apurados nas camadas transacional e analítica do e-SUS PEC."""
+    """Indicadores consolidados no período e unidade selecionados."""
 
+    encaminhamentos_solicitados: int
+    cidadaos_unicos: int
+    taxa_duplicidade_pct: float
+    divergencia_etl: int
     encaminhamentos_transacional: int
+    cidadaos_unicos_transacional: int
     guias_esus_reg: int
     encaminhamentos_analitico_destino: int
+    cidadaos_unicos_analitico: int
     encaminhamentos_emitidos_pelo_cbo: int
     atendimentos_transacional_cbo: int
     atendimentos_analitico_cbo: int
@@ -23,246 +43,565 @@ class MetricasEspecialidade(TypedDict):
     nome_especialidade_alvo: str
 
 
-_SQL_GERAL = """
-    SELECT
-        (SELECT COUNT(DISTINCT co_seq_encaminhamento)
-         FROM public.tb_encaminhamento) AS enc_transacional,
-        (SELECT COUNT(DISTINCT co_seq_encaminhamento)
-         FROM public.tb_guia_encaminhamento) AS guias_esus_reg,
-        (SELECT COUNT(DISTINCT co_seq_fat_atd_ind_encaminham)
-         FROM public.tb_fat_atd_ind_encaminhamentos) AS enc_analitico_destino,
-        (SELECT COUNT(DISTINCT co_seq_fat_atd_ind_encaminham)
-         FROM public.tb_fat_atd_ind_encaminhamentos
-         WHERE co_dim_cbo_1 IS NOT NULL OR co_dim_cbo_guia_encaminhamento IS NOT NULL
-        ) AS enc_emitidos_cbo,
-        (SELECT COUNT(DISTINCT co_atend)
-         FROM public.tb_atend_prof) AS atend_trans_cbo,
-        (SELECT COUNT(DISTINCT nu_uuid_ficha)
-         FROM public.tb_fat_atendimento_individual) AS atend_analitico_cbo,
-        NULL::varchar AS cbo_associado,
-        NULL::varchar AS nome_cbo_associado,
-        'Todas as especialidades cadastradas'::varchar AS nome_especialidade_alvo;
-"""
+class PontoSerieTemporal(TypedDict):
+    """Linha agregada por semana ou mês na linha do tempo."""
 
-_SQL_POR_SISREG = """
-    WITH alvo AS (
+    inicio_periodo: date
+    fim_periodo: date
+    rotulo_periodo: str
+    codigo_iso: str
+    encaminhamentos_solicitados: int
+    cidadaos_unicos: int
+    taxa_duplicidade_pct: float
+    encaminhamentos_transacional: int
+    cidadaos_unicos_transacional: int
+    encaminhamentos_analitico: int
+    cidadaos_unicos_analitico: int
+    guias_esus_reg: int
+
+
+_SQL_METRICAS_COMPLETO = """
+    WITH
+    unidade_alvo AS (
         SELECT
-            es.co_especialidade_sisreg,
-            TRIM(es.ds_especialidade_sisreg) AS ds_especialidade_sisreg,
+            u.co_seq_unidade_saude,
+            NULLIF(TRIM(COALESCE(u.nu_cnes, '')), '') AS nu_cnes,
+            UPPER(TRIM(u.no_unidade_saude)) AS no_unidade
+        FROM public.tb_unidade_saude u
+        WHERE u.co_seq_unidade_saude = %(unidade_id)s::bigint
+    ),
+    alvo_esp AS (
+        SELECT
+            'sisreg'::text AS origem,
+            es.co_especialidade_sisreg AS codigo,
+            TRIM(es.ds_especialidade_sisreg) AS nome_alvo,
             es.co_cbo,
             c.co_cbo_2002,
             TRIM(c.no_cbo) AS no_cbo
         FROM public.tb_especialidade_sisreg es
         LEFT JOIN public.tb_cbo c ON c.co_cbo = es.co_cbo
-        WHERE es.co_especialidade_sisreg = %(codigo)s
+        WHERE %(origem)s::text = 'sisreg'
+          AND es.co_especialidade_sisreg = %(codigo)s::bigint
+
+        UNION ALL
+
+        SELECT
+            'dim'::text AS origem,
+            de.co_seq_dim_especialidade AS codigo,
+            TRIM(de.ds_especialidade) AS nome_alvo,
+            NULL::bigint AS co_cbo,
+            NULL::varchar AS co_cbo_2002,
+            NULL::varchar AS no_cbo
+        FROM public.tb_dim_especialidade de
+        WHERE %(origem)s::text = 'dim'
+          AND de.co_seq_dim_especialidade = %(codigo)s::bigint
+
+        UNION ALL
+
+        SELECT
+            'esus_reg'::text AS origem,
+            er.co_seq_espec_esus_reg AS codigo,
+            TRIM(er.no_especialidade) AS nome_alvo,
+            NULL::bigint AS co_cbo,
+            NULL::varchar AS co_cbo_2002,
+            NULL::varchar AS no_cbo
+        FROM public.tb_especialidades_esus_reg er
+        WHERE %(origem)s::text = 'esus_reg'
+          AND er.co_seq_espec_esus_reg = %(codigo)s::bigint
+    ),
+    enc_trans_filtrado AS (
+        SELECT
+            e.co_seq_encaminhamento,
+            e.co_prontuario,
+            COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date AS dt_ref
+        FROM public.tb_encaminhamento e
+        LEFT JOIN public.tb_atend_prof ap ON ap.co_seq_atend_prof = e.co_atend_prof
+        LEFT JOIN public.tb_atend a ON a.co_seq_atend = ap.co_atend
+        LEFT JOIN public.tb_especialidade_sisreg es
+               ON es.co_especialidade_sisreg = e.co_especialidade_sisreg
+        LEFT JOIN alvo_esp ae ON TRUE
+        WHERE (
+            %(origem)s::text IS NULL
+            OR (%(origem)s::text = 'sisreg' AND e.co_especialidade_sisreg = %(codigo)s::bigint)
+            OR UPPER(TRIM(COALESCE(es.ds_especialidade_sisreg, '')))
+               = UPPER(TRIM(COALESCE(ae.nome_alvo, '')))
+        )
+        AND (%(unidade_id)s::bigint IS NULL OR a.co_unidade_saude = %(unidade_id)s::bigint)
+        AND (
+            %(data_inicio)s::date IS NULL
+            OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date
+               >= %(data_inicio)s::date
+        )
+        AND (
+            %(data_fim)s::date IS NULL
+            OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date
+               <= %(data_fim)s::date
+        )
+    ),
+    enc_analitico_filtrado AS (
+        SELECT
+            fe.co_seq_fat_atd_ind_encaminham,
+            COALESCE(
+                fe.co_fat_cidadao_pec::text,
+                NULLIF(TRIM(COALESCE(fe.nu_cpf_cidadao, '')), ''),
+                NULLIF(TRIM(COALESCE(fe.nu_cns_cidadao, '')), '')
+            ) AS id_cidadao,
+            dt.dt_registro AS dt_ref
+        FROM public.tb_fat_atd_ind_encaminhamentos fe
+        LEFT JOIN public.tb_dim_especialidade de
+               ON de.co_seq_dim_especialidade = fe.co_dim_especialidade
+        LEFT JOIN public.tb_dim_tempo dt ON dt.co_seq_dim_tempo = fe.co_dim_tempo
+        LEFT JOIN public.tb_dim_unidade_saude du
+               ON du.co_seq_dim_unidade_saude = fe.co_dim_unidade_saude_1
+        LEFT JOIN alvo_esp ae ON TRUE
+        WHERE (
+            %(origem)s::text IS NULL
+            OR (%(origem)s::text = 'dim' AND fe.co_dim_especialidade = %(codigo)s::bigint)
+            OR UPPER(TRIM(COALESCE(de.ds_especialidade, '')))
+               = UPPER(TRIM(COALESCE(ae.nome_alvo, '')))
+        )
+        AND (
+            %(unidade_id)s::bigint IS NULL
+            OR EXISTS (
+                SELECT 1
+                FROM unidade_alvo ua
+                WHERE (ua.nu_cnes IS NOT NULL AND TRIM(COALESCE(du.nu_cnes, '')) = ua.nu_cnes)
+                   OR UPPER(TRIM(COALESCE(du.no_unidade_saude, ''))) = ua.no_unidade
+            )
+        )
+        AND (%(data_inicio)s::date IS NULL OR dt.dt_registro >= %(data_inicio)s::date)
+        AND (%(data_fim)s::date IS NULL OR dt.dt_registro <= %(data_fim)s::date)
+    ),
+    guias_filtradas AS (
+        SELECT
+            g.co_seq_encaminhamento,
+            COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date AS dt_ref
+        FROM public.tb_guia_encaminhamento g
+        LEFT JOIN public.tb_atend_prof ap ON ap.co_seq_atend_prof = g.co_atend_prof
+        LEFT JOIN public.tb_atend a ON a.co_seq_atend = ap.co_atend
+        LEFT JOIN public.tb_especialidades_esus_reg er
+               ON er.co_seq_espec_esus_reg = g.co_especialidade_esus_reg
+        LEFT JOIN alvo_esp ae ON TRUE
+        WHERE (
+            %(origem)s::text IS NULL
+            OR (%(origem)s::text = 'esus_reg' AND g.co_especialidade_esus_reg = %(codigo)s::bigint)
+            OR (ae.co_cbo IS NOT NULL AND g.co_cbo = ae.co_cbo)
+            OR UPPER(TRIM(COALESCE(er.no_especialidade, '')))
+               = UPPER(TRIM(COALESCE(ae.nome_alvo, '')))
+        )
+        AND (%(unidade_id)s::bigint IS NULL OR a.co_unidade_saude = %(unidade_id)s::bigint)
+        AND (
+            %(data_inicio)s::date IS NULL
+            OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date
+               >= %(data_inicio)s::date
+        )
+        AND (
+            %(data_fim)s::date IS NULL
+            OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date
+               <= %(data_fim)s::date
+        )
     )
     SELECT
-        (SELECT COUNT(DISTINCT e.co_seq_encaminhamento)
-         FROM public.tb_encaminhamento e
-         LEFT JOIN public.tb_especialidade_sisreg es
-                ON es.co_especialidade_sisreg = e.co_especialidade_sisreg
-         LEFT JOIN alvo a ON TRUE
-         WHERE e.co_especialidade_sisreg = %(codigo)s
-            OR UPPER(TRIM(COALESCE(es.ds_especialidade_sisreg, '')))
-               = UPPER(TRIM(a.ds_especialidade_sisreg))
-        ) AS enc_transacional,
-
-        (SELECT COUNT(DISTINCT g.co_seq_encaminhamento)
-         FROM public.tb_guia_encaminhamento g
-         LEFT JOIN public.tb_especialidades_esus_reg er
-                ON er.co_seq_espec_esus_reg = g.co_especialidade_esus_reg
-         LEFT JOIN alvo a ON TRUE
-         WHERE (a.co_cbo IS NOT NULL AND g.co_cbo = a.co_cbo)
-            OR UPPER(TRIM(COALESCE(er.no_especialidade, '')))
-               = UPPER(TRIM(a.ds_especialidade_sisreg))
-        ) AS guias_esus_reg,
-
-        (SELECT COUNT(DISTINCT fe.co_seq_fat_atd_ind_encaminham)
-         FROM public.tb_fat_atd_ind_encaminhamentos fe
-         LEFT JOIN public.tb_dim_especialidade de
-                ON de.co_seq_dim_especialidade = fe.co_dim_especialidade
-         LEFT JOIN alvo a ON TRUE
-         WHERE UPPER(TRIM(COALESCE(de.ds_especialidade, '')))
-               = UPPER(TRIM(a.ds_especialidade_sisreg))
-        ) AS enc_analitico_destino,
-
+        (SELECT COUNT(DISTINCT co_seq_encaminhamento) FROM enc_trans_filtrado) AS enc_transacional,
+        (SELECT COUNT(DISTINCT co_prontuario) FROM enc_trans_filtrado) AS cid_transacional,
+        (SELECT COUNT(DISTINCT co_seq_encaminhamento) FROM guias_filtradas) AS guias_esus_reg,
+        (SELECT COUNT(DISTINCT co_seq_fat_atd_ind_encaminham) FROM enc_analitico_filtrado)
+            AS enc_analitico_destino,
+        (SELECT COUNT(DISTINCT id_cidadao) FROM enc_analitico_filtrado) AS cid_analitico,
         (SELECT COUNT(DISTINCT fe.co_seq_fat_atd_ind_encaminham)
          FROM public.tb_fat_atd_ind_encaminhamentos fe
          LEFT JOIN public.tb_dim_cbo dc1 ON dc1.co_seq_dim_cbo = fe.co_dim_cbo_1
          LEFT JOIN public.tb_dim_cbo dcg ON dcg.co_seq_dim_cbo = fe.co_dim_cbo_guia_encaminhamento
-         LEFT JOIN alvo a ON TRUE
-         WHERE a.co_cbo_2002 IS NOT NULL
-           AND (dc1.nu_cbo = a.co_cbo_2002 OR dcg.nu_cbo = a.co_cbo_2002)
+         LEFT JOIN public.tb_dim_tempo dt ON dt.co_seq_dim_tempo = fe.co_dim_tempo
+         LEFT JOIN public.tb_dim_unidade_saude du
+                ON du.co_seq_dim_unidade_saude = fe.co_dim_unidade_saude_1
+         LEFT JOIN alvo_esp ae ON TRUE
+         WHERE (
+             %(origem)s::text IS NULL
+             OR (ae.co_cbo_2002 IS NOT NULL
+                 AND (dc1.nu_cbo = ae.co_cbo_2002 OR dcg.nu_cbo = ae.co_cbo_2002))
+         )
+         AND (
+             %(unidade_id)s::bigint IS NULL
+             OR EXISTS (
+                 SELECT 1 FROM unidade_alvo ua
+                 WHERE (ua.nu_cnes IS NOT NULL AND TRIM(COALESCE(du.nu_cnes, '')) = ua.nu_cnes)
+                    OR UPPER(TRIM(COALESCE(du.no_unidade_saude, ''))) = ua.no_unidade
+             )
+         )
+         AND (%(data_inicio)s::date IS NULL OR dt.dt_registro >= %(data_inicio)s::date)
+         AND (%(data_fim)s::date IS NULL OR dt.dt_registro <= %(data_fim)s::date)
         ) AS enc_emitidos_cbo,
-
         (SELECT COUNT(DISTINCT ap.co_atend)
          FROM public.tb_atend_prof ap
+         LEFT JOIN public.tb_atend a ON a.co_seq_atend = ap.co_atend
          LEFT JOIN public.tb_lotacao l ON l.co_prof = ap.co_lotacao
-         LEFT JOIN alvo a ON TRUE
-         WHERE a.co_cbo IS NOT NULL AND l.co_cbo = a.co_cbo
+         LEFT JOIN alvo_esp ae ON TRUE
+         WHERE (%(origem)s::text IS NULL OR (ae.co_cbo IS NOT NULL AND l.co_cbo = ae.co_cbo))
+           AND (%(unidade_id)s::bigint IS NULL OR a.co_unidade_saude = %(unidade_id)s::bigint)
+           AND (
+               %(data_inicio)s::date IS NULL
+               OR COALESCE(ap.dt_inicio, a.dt_inicio)::date >= %(data_inicio)s::date
+           )
+           AND (
+               %(data_fim)s::date IS NULL
+               OR COALESCE(ap.dt_inicio, a.dt_inicio)::date <= %(data_fim)s::date
+           )
         ) AS atend_trans_cbo,
-
         (SELECT COUNT(DISTINCT fai.nu_uuid_ficha)
          FROM public.tb_fat_atendimento_individual fai
          LEFT JOIN public.tb_dim_cbo dc1 ON dc1.co_seq_dim_cbo = fai.co_dim_cbo_1
          LEFT JOIN public.tb_dim_cbo dc2 ON dc2.co_seq_dim_cbo = fai.co_dim_cbo_2
-         LEFT JOIN alvo a ON TRUE
-         WHERE a.co_cbo_2002 IS NOT NULL
-           AND (dc1.nu_cbo = a.co_cbo_2002 OR dc2.nu_cbo = a.co_cbo_2002)
+         LEFT JOIN public.tb_dim_tempo dt ON dt.co_seq_dim_tempo = fai.co_dim_tempo
+         LEFT JOIN public.tb_dim_unidade_saude du
+                ON du.co_seq_dim_unidade_saude = fai.co_dim_unidade_saude_1
+         LEFT JOIN alvo_esp ae ON TRUE
+         WHERE (
+             %(origem)s::text IS NULL
+             OR (ae.co_cbo_2002 IS NOT NULL
+                 AND (dc1.nu_cbo = ae.co_cbo_2002 OR dc2.nu_cbo = ae.co_cbo_2002))
+         )
+         AND (
+             %(unidade_id)s::bigint IS NULL
+             OR EXISTS (
+                 SELECT 1 FROM unidade_alvo ua
+                 WHERE (ua.nu_cnes IS NOT NULL AND TRIM(COALESCE(du.nu_cnes, '')) = ua.nu_cnes)
+                    OR UPPER(TRIM(COALESCE(du.no_unidade_saude, ''))) = ua.no_unidade
+             )
+         )
+         AND (%(data_inicio)s::date IS NULL OR dt.dt_registro >= %(data_inicio)s::date)
+         AND (%(data_fim)s::date IS NULL OR dt.dt_registro <= %(data_fim)s::date)
         ) AS atend_analitico_cbo,
-
-        (SELECT co_cbo_2002 FROM alvo LIMIT 1) AS cbo_associado,
-        (SELECT no_cbo FROM alvo LIMIT 1) AS nome_cbo_associado,
-        (SELECT ds_especialidade_sisreg FROM alvo LIMIT 1) AS nome_especialidade_alvo;
+        (SELECT co_cbo_2002 FROM alvo_esp LIMIT 1) AS cbo_associado,
+        (SELECT no_cbo FROM alvo_esp LIMIT 1) AS nome_cbo_associado,
+        COALESCE(
+            (SELECT nome_alvo FROM alvo_esp LIMIT 1),
+            'Todas as especialidades cadastradas'
+        ) AS nome_especialidade_alvo;
 """
 
-_SQL_POR_DIM = """
-    WITH alvo_dim AS (
+_SQL_SERIE_TEMPORAL = """
+    WITH
+    unidade_alvo AS (
         SELECT
-            de.co_seq_dim_especialidade,
-            TRIM(de.ds_especialidade) AS ds_especialidade
+            u.co_seq_unidade_saude,
+            NULLIF(TRIM(COALESCE(u.nu_cnes, '')), '') AS nu_cnes,
+            UPPER(TRIM(u.no_unidade_saude)) AS no_unidade
+        FROM public.tb_unidade_saude u
+        WHERE u.co_seq_unidade_saude = %(unidade_id)s::bigint
+    ),
+    alvo_esp AS (
+        SELECT
+            'sisreg'::text AS origem,
+            es.co_especialidade_sisreg AS codigo,
+            TRIM(es.ds_especialidade_sisreg) AS nome_alvo,
+            es.co_cbo
+        FROM public.tb_especialidade_sisreg es
+        WHERE %(origem)s::text = 'sisreg'
+          AND es.co_especialidade_sisreg = %(codigo)s::bigint
+
+        UNION ALL
+
+        SELECT
+            'dim'::text AS origem,
+            de.co_seq_dim_especialidade AS codigo,
+            TRIM(de.ds_especialidade) AS nome_alvo,
+            NULL::bigint AS co_cbo
         FROM public.tb_dim_especialidade de
-        WHERE de.co_seq_dim_especialidade = %(codigo)s
-    )
-    SELECT
-        (SELECT COUNT(DISTINCT e.co_seq_encaminhamento)
-         FROM public.tb_encaminhamento e
-         LEFT JOIN public.tb_especialidade_sisreg es
-                ON es.co_especialidade_sisreg = e.co_especialidade_sisreg
-         LEFT JOIN alvo_dim ad ON TRUE
-         WHERE UPPER(TRIM(COALESCE(es.ds_especialidade_sisreg, '')))
-               = UPPER(TRIM(ad.ds_especialidade))
-        ) AS enc_transacional,
+        WHERE %(origem)s::text = 'dim'
+          AND de.co_seq_dim_especialidade = %(codigo)s::bigint
 
-        (SELECT COUNT(DISTINCT g.co_seq_encaminhamento)
-         FROM public.tb_guia_encaminhamento g
-         LEFT JOIN public.tb_especialidades_esus_reg er
-                ON er.co_seq_espec_esus_reg = g.co_especialidade_esus_reg
-         LEFT JOIN alvo_dim ad ON TRUE
-         WHERE UPPER(TRIM(COALESCE(er.no_especialidade, ''))) = UPPER(TRIM(ad.ds_especialidade))
-        ) AS guias_esus_reg,
+        UNION ALL
 
-        (SELECT COUNT(DISTINCT fe.co_seq_fat_atd_ind_encaminham)
-         FROM public.tb_fat_atd_ind_encaminhamentos fe
-         LEFT JOIN alvo_dim ad ON TRUE
-         WHERE fe.co_dim_especialidade = %(codigo)s
-        ) AS enc_analitico_destino,
-
-        0::bigint AS enc_emitidos_cbo,
-        0::bigint AS atend_trans_cbo,
-        0::bigint AS atend_analitico_cbo,
-        NULL::varchar AS cbo_associado,
-        NULL::varchar AS nome_cbo_associado,
-        (SELECT ds_especialidade FROM alvo_dim LIMIT 1) AS nome_especialidade_alvo;
-"""
-
-_SQL_POR_ESUS_REG = """
-    WITH alvo_reg AS (
         SELECT
-            er.co_seq_espec_esus_reg,
-            TRIM(er.no_especialidade) AS no_especialidade
+            'esus_reg'::text AS origem,
+            er.co_seq_espec_esus_reg AS codigo,
+            TRIM(er.no_especialidade) AS nome_alvo,
+            NULL::bigint AS co_cbo
         FROM public.tb_especialidades_esus_reg er
-        WHERE er.co_seq_espec_esus_reg = %(codigo)s
+        WHERE %(origem)s::text = 'esus_reg'
+          AND er.co_seq_espec_esus_reg = %(codigo)s::bigint
+    ),
+    enc_trans_filtrado AS (
+        SELECT
+            e.co_seq_encaminhamento,
+            e.co_prontuario,
+            COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date AS dt_ref
+        FROM public.tb_encaminhamento e
+        LEFT JOIN public.tb_atend_prof ap ON ap.co_seq_atend_prof = e.co_atend_prof
+        LEFT JOIN public.tb_atend a ON a.co_seq_atend = ap.co_atend
+        LEFT JOIN public.tb_especialidade_sisreg es
+               ON es.co_especialidade_sisreg = e.co_especialidade_sisreg
+        LEFT JOIN alvo_esp ae ON TRUE
+        WHERE (
+            %(origem)s::text IS NULL
+            OR (%(origem)s::text = 'sisreg' AND e.co_especialidade_sisreg = %(codigo)s::bigint)
+            OR UPPER(TRIM(COALESCE(es.ds_especialidade_sisreg, '')))
+               = UPPER(TRIM(COALESCE(ae.nome_alvo, '')))
+        )
+        AND (%(unidade_id)s::bigint IS NULL OR a.co_unidade_saude = %(unidade_id)s::bigint)
+        AND (
+            %(data_inicio)s::date IS NULL
+            OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date
+               >= %(data_inicio)s::date
+        )
+        AND (
+            %(data_fim)s::date IS NULL
+            OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date
+               <= %(data_fim)s::date
+        )
+    ),
+    enc_analitico_filtrado AS (
+        SELECT
+            fe.co_seq_fat_atd_ind_encaminham,
+            COALESCE(
+                fe.co_fat_cidadao_pec::text,
+                NULLIF(TRIM(COALESCE(fe.nu_cpf_cidadao, '')), ''),
+                NULLIF(TRIM(COALESCE(fe.nu_cns_cidadao, '')), '')
+            ) AS id_cidadao,
+            dt.dt_registro AS dt_ref
+        FROM public.tb_fat_atd_ind_encaminhamentos fe
+        LEFT JOIN public.tb_dim_especialidade de
+               ON de.co_seq_dim_especialidade = fe.co_dim_especialidade
+        LEFT JOIN public.tb_dim_tempo dt ON dt.co_seq_dim_tempo = fe.co_dim_tempo
+        LEFT JOIN public.tb_dim_unidade_saude du
+               ON du.co_seq_dim_unidade_saude = fe.co_dim_unidade_saude_1
+        LEFT JOIN alvo_esp ae ON TRUE
+        WHERE (
+            %(origem)s::text IS NULL
+            OR (%(origem)s::text = 'dim' AND fe.co_dim_especialidade = %(codigo)s::bigint)
+            OR UPPER(TRIM(COALESCE(de.ds_especialidade, '')))
+               = UPPER(TRIM(COALESCE(ae.nome_alvo, '')))
+        )
+        AND (
+            %(unidade_id)s::bigint IS NULL
+            OR EXISTS (
+                SELECT 1
+                FROM unidade_alvo ua
+                WHERE (ua.nu_cnes IS NOT NULL AND TRIM(COALESCE(du.nu_cnes, '')) = ua.nu_cnes)
+                   OR UPPER(TRIM(COALESCE(du.no_unidade_saude, ''))) = ua.no_unidade
+            )
+        )
+        AND (%(data_inicio)s::date IS NULL OR dt.dt_registro >= %(data_inicio)s::date)
+        AND (%(data_fim)s::date IS NULL OR dt.dt_registro <= %(data_fim)s::date)
+    ),
+    guias_filtradas AS (
+        SELECT
+            g.co_seq_encaminhamento,
+            COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date AS dt_ref
+        FROM public.tb_guia_encaminhamento g
+        LEFT JOIN public.tb_atend_prof ap ON ap.co_seq_atend_prof = g.co_atend_prof
+        LEFT JOIN public.tb_atend a ON a.co_seq_atend = ap.co_atend
+        LEFT JOIN public.tb_especialidades_esus_reg er
+               ON er.co_seq_espec_esus_reg = g.co_especialidade_esus_reg
+        LEFT JOIN alvo_esp ae ON TRUE
+        WHERE (
+            %(origem)s::text IS NULL
+            OR (%(origem)s::text = 'esus_reg' AND g.co_especialidade_esus_reg = %(codigo)s::bigint)
+            OR (ae.co_cbo IS NOT NULL AND g.co_cbo = ae.co_cbo)
+            OR UPPER(TRIM(COALESCE(er.no_especialidade, '')))
+               = UPPER(TRIM(COALESCE(ae.nome_alvo, '')))
+        )
+        AND (%(unidade_id)s::bigint IS NULL OR a.co_unidade_saude = %(unidade_id)s::bigint)
+        AND (
+            %(data_inicio)s::date IS NULL
+            OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date
+               >= %(data_inicio)s::date
+        )
+        AND (
+            %(data_fim)s::date IS NULL
+            OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date
+               <= %(data_fim)s::date
+        )
+    ),
+    serie_trans AS (
+        SELECT
+            DATE_TRUNC(%(trunc_unit)s, dt_ref::timestamp)::date AS periodo,
+            COUNT(DISTINCT co_seq_encaminhamento) AS total_enc,
+            COUNT(DISTINCT co_prontuario) AS total_cid
+        FROM enc_trans_filtrado
+        WHERE dt_ref IS NOT NULL
+        GROUP BY 1
+    ),
+    serie_analitico AS (
+        SELECT
+            DATE_TRUNC(%(trunc_unit)s, dt_ref::timestamp)::date AS periodo,
+            COUNT(DISTINCT co_seq_fat_atd_ind_encaminham) AS total_enc,
+            COUNT(DISTINCT id_cidadao) AS total_cid
+        FROM enc_analitico_filtrado
+        WHERE dt_ref IS NOT NULL
+        GROUP BY 1
+    ),
+    serie_guias AS (
+        SELECT
+            DATE_TRUNC(%(trunc_unit)s, dt_ref::timestamp)::date AS periodo,
+            COUNT(DISTINCT co_seq_encaminhamento) AS total_guias
+        FROM guias_filtradas
+        WHERE dt_ref IS NOT NULL
+        GROUP BY 1
     )
     SELECT
-        (SELECT COUNT(DISTINCT e.co_seq_encaminhamento)
-         FROM public.tb_encaminhamento e
-         LEFT JOIN public.tb_especialidade_sisreg es
-                ON es.co_especialidade_sisreg = e.co_especialidade_sisreg
-         LEFT JOIN alvo_reg ar ON TRUE
-         WHERE UPPER(TRIM(COALESCE(es.ds_especialidade_sisreg, '')))
-               = UPPER(TRIM(ar.no_especialidade))
-        ) AS enc_transacional,
-
-        (SELECT COUNT(DISTINCT g.co_seq_encaminhamento)
-         FROM public.tb_guia_encaminhamento g
-         LEFT JOIN alvo_reg ar ON TRUE
-         WHERE g.co_especialidade_esus_reg = %(codigo)s
-        ) AS guias_esus_reg,
-
-        (SELECT COUNT(DISTINCT fe.co_seq_fat_atd_ind_encaminham)
-         FROM public.tb_fat_atd_ind_encaminhamentos fe
-         LEFT JOIN public.tb_dim_especialidade de
-                ON de.co_seq_dim_especialidade = fe.co_dim_especialidade
-         LEFT JOIN alvo_reg ar ON TRUE
-         WHERE UPPER(TRIM(COALESCE(de.ds_especialidade, ''))) = UPPER(TRIM(ar.no_especialidade))
-        ) AS enc_analitico_destino,
-
-        0::bigint AS enc_emitidos_cbo,
-        0::bigint AS atend_trans_cbo,
-        0::bigint AS atend_analitico_cbo,
-        NULL::varchar AS cbo_associado,
-        NULL::varchar AS nome_cbo_associado,
-        (SELECT no_especialidade FROM alvo_reg LIMIT 1) AS nome_especialidade_alvo;
+        COALESCE(st.periodo, sa.periodo, sg.periodo) AS periodo,
+        COALESCE(st.total_enc, 0) AS enc_transacional,
+        COALESCE(st.total_cid, 0) AS cid_transacional,
+        COALESCE(sa.total_enc, 0) AS enc_analitico,
+        COALESCE(sa.total_cid, 0) AS cid_analitico,
+        COALESCE(sg.total_guias, 0) AS guias_esus_reg
+    FROM serie_trans st
+    FULL OUTER JOIN serie_analitico sa ON sa.periodo = st.periodo
+    FULL OUTER JOIN serie_guias sg ON sg.periodo = COALESCE(st.periodo, sa.periodo)
+    ORDER BY periodo DESC;
 """
 
-_MAPA_SQL_ESPECIALIDADE: dict[OrigemEspecialidade, str] = {
-    "sisreg": _SQL_POR_SISREG,
-    "dim": _SQL_POR_DIM,
-    "esus_reg": _SQL_POR_ESUS_REG,
-}
 
-
-def _metricas_vazias(nome_alvo: str = "Especialidade não informada") -> MetricasEspecialidade:
-    """Retorna estrutura zerada tipada para ausência de linha."""
+def _montar_params(filtro: FiltroConsulta) -> dict[str, object]:
+    trunc_unit = "month" if filtro["granularidade"] == "mes" else "week"
     return {
-        "encaminhamentos_transacional": 0,
-        "guias_esus_reg": 0,
-        "encaminhamentos_analitico_destino": 0,
-        "encaminhamentos_emitidos_pelo_cbo": 0,
-        "atendimentos_transacional_cbo": 0,
-        "atendimentos_analitico_cbo": 0,
-        "cbo_associado": None,
-        "nome_cbo_associado": None,
-        "nome_especialidade_alvo": nome_alvo,
+        "origem": filtro["origem"],
+        "codigo": filtro["codigo_interno"],
+        "unidade_id": filtro["unidade_saude_id"],
+        "data_inicio": filtro["data_inicio"],
+        "data_fim": filtro["data_fim"],
+        "trunc_unit": trunc_unit,
     }
 
 
-def _executar_metrica(
+def _fim_do_periodo(inicio: date, granularidade: GranularidadeTempo) -> date:
+    if granularidade == "semana":
+        return inicio + timedelta(days=6)
+    if inicio.month == 12:
+        return date(inicio.year, 12, 31)
+    return date(inicio.year, inicio.month + 1, 1) - timedelta(days=1)
+
+
+def _formatar_rotulo_periodo(
+    inicio: date,
+    fim: date,
+    granularidade: GranularidadeTempo,
+) -> tuple[str, str]:
+    iso_year, iso_week, _ = inicio.isocalendar()
+    if granularidade == "mes":
+        return inicio.strftime("%m/%Y"), inicio.strftime("%Y-%m")
+    rotulo = f"{inicio.strftime('%d/%m/%Y')} a {fim.strftime('%d/%m/%Y')}"
+    return rotulo, f"{iso_year}-W{iso_week:02d}"
+
+
+def _calcular_indicador_executivo(
+    enc_trans: int,
+    cid_trans: int,
+    enc_analitico: int,
+    cid_analitico: int,
+) -> tuple[int, int, float]:
+    """Consolida solicitações, cidadãos únicos e taxa de duplicidade (%) sem inconsistência."""
+    if enc_trans > 0:
+        solicitados = enc_trans
+        unicos = min(cid_trans, solicitados)
+    else:
+        solicitados = enc_analitico
+        unicos = min(cid_analitico, solicitados)
+
+    if solicitados <= 0:
+        return 0, 0, 0.0
+
+    repetidos = max(0, solicitados - unicos)
+    taxa = round((repetidos / solicitados) * 100.0, 1)
+    return solicitados, unicos, taxa
+
+
+def apurar_metricas_e_serie(
     pool: ConnectionPool[psycopg.Connection[DictRow]],
-    query: str,
-    params: dict[str, int],
-) -> MetricasEspecialidade:
-    """Executa consulta parametrizada no PostgreSQL 18 com tratamento específico."""
+    filtro: FiltroConsulta,
+) -> tuple[MetricasEspecialidade, list[PontoSerieTemporal]]:
+    """Executa as consultas consolidadas e a série semanal/mensal no PostgreSQL 18."""
+    params = _montar_params(filtro)
     try:
         with pool.connection() as conn, conn.cursor() as cur:
-            cur.execute(query, params)
-            row = cur.fetchone()
+            cur.execute(_SQL_METRICAS_COMPLETO, params)
+            row_metrica = cur.fetchone()
+            cur.execute(_SQL_SERIE_TEMPORAL, params)
+            rows_serie = cur.fetchall()
     except (psycopg.DatabaseError, PoolTimeout) as exc:
         raise RepositoryQueryError(
-            "Erro ao apurar métricas de encaminhamentos e atendimentos."
+            "Erro ao apurar métricas e série temporal no PostgreSQL."
         ) from exc
 
-    if row is None:
-        return _metricas_vazias()
+    if row_metrica is None:
+        metricas: MetricasEspecialidade = {
+            "encaminhamentos_solicitados": 0,
+            "cidadaos_unicos": 0,
+            "taxa_duplicidade_pct": 0.0,
+            "divergencia_etl": 0,
+            "encaminhamentos_transacional": 0,
+            "cidadaos_unicos_transacional": 0,
+            "guias_esus_reg": 0,
+            "encaminhamentos_analitico_destino": 0,
+            "cidadaos_unicos_analitico": 0,
+            "encaminhamentos_emitidos_pelo_cbo": 0,
+            "atendimentos_transacional_cbo": 0,
+            "atendimentos_analitico_cbo": 0,
+            "cbo_associado": None,
+            "nome_cbo_associado": None,
+            "nome_especialidade_alvo": "Especialidade não informada",
+        }
+    else:
+        enc_t = int(row_metrica["enc_transacional"] or 0)
+        cid_t = int(row_metrica["cid_transacional"] or 0)
+        enc_a = int(row_metrica["enc_analitico_destino"] or 0)
+        cid_a = int(row_metrica["cid_analitico"] or 0)
+        solicitados, unicos, taxa_dup = _calcular_indicador_executivo(enc_t, cid_t, enc_a, cid_a)
 
-    cbo_raw = row["cbo_associado"]
-    nome_cbo_raw = row["nome_cbo_associado"]
-    alvo_raw = row["nome_especialidade_alvo"]
-    return {
-        "encaminhamentos_transacional": int(row["enc_transacional"] or 0),
-        "guias_esus_reg": int(row["guias_esus_reg"] or 0),
-        "encaminhamentos_analitico_destino": int(row["enc_analitico_destino"] or 0),
-        "encaminhamentos_emitidos_pelo_cbo": int(row["enc_emitidos_cbo"] or 0),
-        "atendimentos_transacional_cbo": int(row["atend_trans_cbo"] or 0),
-        "atendimentos_analitico_cbo": int(row["atend_analitico_cbo"] or 0),
-        "cbo_associado": str(cbo_raw) if cbo_raw is not None else None,
-        "nome_cbo_associado": str(nome_cbo_raw) if nome_cbo_raw is not None else None,
-        "nome_especialidade_alvo": str(alvo_raw or "Especialidade selecionada"),
-    }
+        cbo_raw = row_metrica["cbo_associado"]
+        nome_cbo_raw = row_metrica["nome_cbo_associado"]
+        metricas = {
+            "encaminhamentos_solicitados": solicitados,
+            "cidadaos_unicos": unicos,
+            "taxa_duplicidade_pct": taxa_dup,
+            "divergencia_etl": abs(enc_t - enc_a),
+            "encaminhamentos_transacional": enc_t,
+            "cidadaos_unicos_transacional": cid_t,
+            "guias_esus_reg": int(row_metrica["guias_esus_reg"] or 0),
+            "encaminhamentos_analitico_destino": enc_a,
+            "cidadaos_unicos_analitico": cid_a,
+            "encaminhamentos_emitidos_pelo_cbo": int(row_metrica["enc_emitidos_cbo"] or 0),
+            "atendimentos_transacional_cbo": int(row_metrica["atend_trans_cbo"] or 0),
+            "atendimentos_analitico_cbo": int(row_metrica["atend_analitico_cbo"] or 0),
+            "cbo_associado": str(cbo_raw) if cbo_raw is not None else None,
+            "nome_cbo_associado": str(nome_cbo_raw) if nome_cbo_raw is not None else None,
+            "nome_especialidade_alvo": str(
+                row_metrica["nome_especialidade_alvo"] or "Especialidade selecionada"
+            ),
+        }
 
+    serie: list[PontoSerieTemporal] = []
+    granularidade = filtro["granularidade"]
+    for item in rows_serie:
+        inicio_raw = item["periodo"]
+        if not isinstance(inicio_raw, date):
+            continue
+        fim = _fim_do_periodo(inicio_raw, granularidade)
+        rotulo, codigo_iso = _formatar_rotulo_periodo(inicio_raw, fim, granularidade)
 
-def obter_metricas_gerais(
-    pool: ConnectionPool[psycopg.Connection[DictRow]],
-) -> MetricasEspecialidade:
-    """Retorna totais consolidados sem filtro de especialidade."""
-    return _executar_metrica(pool, _SQL_GERAL, {})
+        p_enc_t = int(item["enc_transacional"] or 0)
+        p_cid_t = int(item["cid_transacional"] or 0)
+        p_enc_a = int(item["enc_analitico"] or 0)
+        p_cid_a = int(item["cid_analitico"] or 0)
+        p_sol, p_uni, p_taxa = _calcular_indicador_executivo(p_enc_t, p_cid_t, p_enc_a, p_cid_a)
 
+        serie.append(
+            {
+                "inicio_periodo": inicio_raw,
+                "fim_periodo": fim,
+                "rotulo_periodo": rotulo,
+                "codigo_iso": codigo_iso,
+                "encaminhamentos_solicitados": p_sol,
+                "cidadaos_unicos": p_uni,
+                "taxa_duplicidade_pct": p_taxa,
+                "encaminhamentos_transacional": p_enc_t,
+                "cidadaos_unicos_transacional": p_cid_t,
+                "encaminhamentos_analitico": p_enc_a,
+                "cidadaos_unicos_analitico": p_cid_a,
+                "guias_esus_reg": int(item["guias_esus_reg"] or 0),
+            }
+        )
 
-def obter_metricas_por_filtro(
-    pool: ConnectionPool[psycopg.Connection[DictRow]],
-    origem: OrigemEspecialidade,
-    codigo_interno: int,
-) -> MetricasEspecialidade:
-    """Retorna métricas filtradas pela origem e código interno da especialidade."""
-    return _executar_metrica(pool, _MAPA_SQL_ESPECIALIDADE[origem], {"codigo": codigo_interno})
+    return metricas, serie

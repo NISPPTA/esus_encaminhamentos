@@ -22,23 +22,10 @@
       margin: 0;
       padding: 2rem 1rem;
     }
-    .container {
-      max-width: 1100px;
-      margin: 0 auto;
-    }
-    header {
-      margin-bottom: 1.5rem;
-    }
-    h1 {
-      margin: 0 0 0.35rem 0;
-      color: var(--primary);
-      font-size: 1.6rem;
-    }
-    p.subtitle {
-      margin: 0;
-      color: var(--muted);
-      font-size: 0.95rem;
-    }
+    .container { max-width: 1140px; margin: 0 auto; }
+    header { margin-bottom: 1.25rem; }
+    h1 { margin: 0 0 0.35rem 0; color: var(--primary); font-size: 1.55rem; }
+    p.subtitle { margin: 0; color: var(--muted); font-size: 0.92rem; }
     .context-banner {
       background: #eef5fc;
       border: 1px solid #bfd7ef;
@@ -55,40 +42,41 @@
       border-radius: 10px;
       padding: 1.25rem;
       margin-bottom: 1.25rem;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 0.75rem;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.85rem;
       align-items: end;
     }
-    .field {
-      flex: 1 1 360px;
-      display: flex;
-      flex-direction: column;
-      gap: 0.4rem;
-    }
-    label {
-      font-weight: 600;
-      font-size: 0.9rem;
-    }
-    select, button {
-      padding: 0.65rem 0.85rem;
+    .field { display: flex; flex-direction: column; gap: 0.35rem; }
+    .field-wide { grid-column: span 2; }
+    label { font-weight: 600; font-size: 0.85rem; }
+    select, input[type="date"], button, a.btn-link {
+      padding: 0.6rem 0.8rem;
       border-radius: 8px;
-      font-size: 0.95rem;
+      font-size: 0.92rem;
+      box-sizing: border-box;
     }
-    select {
-      border: 1px solid var(--border);
-      background: #fff;
+    select, input[type="date"] { border: 1px solid var(--border); background: #fff; width: 100%; }
+    .actions {
+      grid-column: 1 / -1;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem;
+      padding-top: 0.25rem;
     }
-    button {
+    button, a.btn-link {
       border: none;
       background: var(--primary);
       color: #fff;
       font-weight: 600;
       cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
     }
-    button.btn-print {
-      background: #374151;
-    }
+    button.btn-secondary { background: #374151; }
+    a.btn-export { background: #047857; }
+    a.btn-clear { background: #e5e7eb; color: #1f2937; }
     .alert {
       background: var(--danger-bg);
       color: var(--danger-text);
@@ -97,57 +85,74 @@
       border-radius: 8px;
       margin-bottom: 1.25rem;
     }
+    .tabs-bar {
+      display: flex;
+      gap: 0.5rem;
+      border-bottom: 2px solid var(--border);
+      margin-bottom: 1.25rem;
+    }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: 8px 8px 0 0;
+      padding: 0.65rem 1.1rem;
+      font-size: 0.94rem;
+      font-weight: 600;
+      margin-bottom: -2px;
+    }
+    .tab-btn[aria-selected="true"] {
+      background: var(--card);
+      color: var(--primary);
+      border-color: var(--border);
+      border-bottom: 2px solid var(--card);
+    }
+    .tab-panel[hidden] {
+      display: none;
+    }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
       gap: 1rem;
+      margin-bottom: 1.25rem;
     }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 10px;
-      padding: 1.25rem;
+      padding: 1.15rem;
     }
-    .card h2 {
-      margin: 0 0 0.5rem 0;
-      font-size: 0.95rem;
-      color: var(--muted);
+    .card h2 { margin: 0 0 0.4rem 0; font-size: 0.92rem; color: var(--muted); font-weight: 600; }
+    .metric { font-size: 1.9rem; font-weight: 700; color: var(--primary); margin: 0.2rem 0; }
+    .hint { font-size: 0.82rem; color: var(--muted); margin: 0; line-height: 1.45; }
+    .badge-iso {
+      display: inline-block;
+      margin-left: 0.4rem;
+      padding: 0.12rem 0.45rem;
+      font-size: 0.76rem;
+      background: #eef5fc;
+      color: #0b3961;
+      border-radius: 999px;
       font-weight: 600;
     }
-    .metric {
-      font-size: 2rem;
-      font-weight: 700;
-      color: var(--primary);
-      margin: 0.25rem 0;
+    .table-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem;
+      overflow-x: auto;
     }
-    .hint {
-      font-size: 0.83rem;
-      color: var(--muted);
-      margin: 0;
-      line-height: 1.45;
-    }
+    .table-card h2 { margin: 0 0 0.35rem 0; font-size: 1.05rem; color: var(--primary); }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.85rem; font-size: 0.92rem; }
+    th, td { padding: 0.7rem 0.8rem; border-bottom: 1px solid var(--border); text-align: left; }
+    th { background: #f8fafc; font-weight: 600; color: var(--text); }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
     @media print {
-      @page {
-        size: A4 portrait;
-        margin: 12mm;
-      }
-      body {
-        background: #ffffff;
-        padding: 0;
-        -webkit-print-color-adjust: exact;
-        print-color-adjust: exact;
-      }
-      button.no-print {
-        display: none !important;
-      }
-      .filter-box, .context-banner, .card {
-        box-shadow: none;
-        break-inside: avoid;
-        page-break-inside: avoid;
-      }
-      .grid {
-        grid-template-columns: repeat(2, 1fr);
-      }
+      @page { size: A4 portrait; margin: 12mm; }
+      body { background: #fff; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .no-print { display: none !important; }
+      .filter-box, .context-banner, .card, .table-card { break-inside: avoid; }
     }
   </style>
 </head>
@@ -156,7 +161,7 @@
     <header>
       <h1>Painel de Encaminhamentos e Atendimentos — e-SUS PEC</h1>
       <p class="subtitle">
-        PostgreSQL 18.7 • Camadas transacional e analítica com LEFT JOIN e sem omissão de registros
+        Indicadores gerenciais e auditoria multidimensional (Especialidade, UBS, Período e Série Temporal)
       </p>
     </header>
 
@@ -167,10 +172,11 @@
     {% if painel %}
       {% set m = painel.metricas %}
       {% set sel = painel.selecionada %}
+      {% set ubs = painel.unidade_selecionada %}
 
       <form id="form-filtro" class="filter-box" method="get" action="/">
-        <div class="field">
-          <label for="especialidade">Especialidade cadastrada no banco:</label>
+        <div class="field field-wide">
+          <label for="especialidade">Especialidade cadastrada:</label>
           <select id="especialidade" name="especialidade">
             <option value="">-- Todas as especialidades (Visão Geral) --</option>
             {% for item in painel.especialidades %}
@@ -184,114 +190,285 @@
             {% endfor %}
           </select>
         </div>
-        <button class="no-print" type="submit">Consultar</button>
-        <button id="btn-imprimir" class="btn-print no-print" type="button">Imprimir</button>
+
+        <div class="field field-wide">
+          <label for="unidade_saude">Unidade de Saúde (UBS):</label>
+          <select id="unidade_saude" name="unidade_saude">
+            <option value="">-- Todas as Unidades de Saúde --</option>
+            {% for u in painel.unidades_saude %}
+              <option
+                value="{{ u.co_unidade_saude }}"
+                {% if ubs and ubs.co_unidade_saude == u.co_unidade_saude %}selected{% endif %}
+              >
+                {{ u.no_unidade_saude }}{% if u.nu_cnes %} (CNES {{ u.nu_cnes }}){% endif %}{% if not u.ativo %} [Inativa]{% endif %}
+              </option>
+            {% endfor %}
+          </select>
+        </div>
+
+        <div class="field">
+          <label for="data_inicio">Data Início:</label>
+          <input type="date" id="data_inicio" name="data_inicio" value="{{ painel.data_inicio }}" />
+        </div>
+
+        <div class="field">
+          <label for="data_fim">Data Fim:</label>
+          <input type="date" id="data_fim" name="data_fim" value="{{ painel.data_fim }}" />
+        </div>
+
+        <div class="field">
+          <label for="agrupamento">Agrupar linha do tempo por:</label>
+          <select id="agrupamento" name="agrupamento">
+            <option value="semana" {% if painel.agrupamento == "semana" %}selected{% endif %}>
+              Semana (Seg a Dom)
+            </option>
+            <option value="mes" {% if painel.agrupamento == "mes" %}selected{% endif %}>
+              Mês (Competência)
+            </option>
+          </select>
+        </div>
+
+        <div class="actions no-print">
+          <button type="submit">Consultar</button>
+          <a
+            class="btn-link btn-export"
+            href="/exportar.csv?especialidade={{ (sel.chave_filtro if sel else '') | urlencode }}&unidade_saude={{ (ubs.co_unidade_saude | string if ubs else '') | urlencode }}&data_inicio={{ painel.data_inicio | urlencode }}&data_fim={{ painel.data_fim | urlencode }}&agrupamento={{ painel.agrupamento | urlencode }}"
+          >
+            Exportar CSV ({{ painel.agrupamento | capitalize }})
+          </a>
+          <button id="btn-imprimir" class="btn-secondary" type="button">Imprimir</button>
+          <a class="btn-link btn-clear" href="/">Limpar Filtros</a>
+        </div>
       </form>
 
       <div class="context-banner">
+        <strong>Escopo:</strong>
         {% if sel %}
-          <strong>Especialidade de destino:</strong> encaminhamento para
-          <strong>{{ m.nome_especialidade_alvo }}</strong> (origem <code>{{ sel.origem | upper }}</code>)
-          {% if m.cbo_associado %}
-            • <strong>Profissional / CBO:</strong> CBO <code>{{ m.cbo_associado }}</code>
-            {% if m.nome_cbo_associado %}— <strong>{{ m.nome_cbo_associado }}</strong>{% endif %}
-          {% else %}
-            • <strong>Profissional / CBO:</strong> não vinculado diretamente a esta origem
-          {% endif %}
+          <strong>{{ m.nome_especialidade_alvo }}</strong> (<code>{{ sel.origem | upper }}</code>)
         {% else %}
-          <strong>Visão geral:</strong> todos os registros das tabelas consultadas no banco, sem exclusão por status.
+          <strong>Todas as especialidades</strong>
+        {% endif %}
+        • <strong>Unidade:</strong> {{ ubs.no_unidade_saude if ubs else 'Todas as UBS' }}
+        • <strong>Período:</strong>
+        {% if painel.data_inicio or painel.data_fim %}
+          {{ painel.data_inicio or 'Início do histórico' }} até {{ painel.data_fim or 'Hoje' }}
+        {% else %}
+          Todo o histórico disponível
         {% endif %}
       </div>
 
-      <section class="grid">
-        <article class="card">
-          <h2>Encaminhamento para {{ m.nome_especialidade_alvo }} (Transacional)</h2>
-          <p class="metric">{{ m.encaminhamentos_transacional }}</p>
-          <p class="hint">
-            Tabela <code>tb_encaminhamento</code> • Encaminhado para
-            <strong>{{ m.nome_especialidade_alvo }}</strong>
-          </p>
-        </article>
+      <nav class="tabs-bar no-print" role="tablist" aria-label="Modo de visualização do painel">
+        <button
+          id="tab-gestao"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-gestao"
+        >
+          Visão Executiva (Gestão)
+        </button>
+        <button
+          id="tab-dba"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-dba"
+        >
+          Auditoria Técnica (DBA)
+        </button>
+      </nav>
 
-        <article class="card">
-          <h2>Encaminhado para {{ m.nome_especialidade_alvo }} (Analítico)</h2>
-          <p class="metric">{{ m.encaminhamentos_analitico_destino }}</p>
-          <p class="hint">
-            Tabela <code>tb_fat_atd_ind_encaminhamentos</code> • Encaminhado para
-            <strong>{{ m.nome_especialidade_alvo }}</strong>
-          </p>
-        </article>
+      <!-- ABA 1: VISÃO EXECUTIVA (GESTÃO) -->
+      <div id="panel-gestao" class="tab-panel" role="tabpanel" aria-labelledby="tab-gestao">
+        <section class="grid">
+          <article class="card">
+            <h2>Encaminhamentos Solicitados</h2>
+            <p class="metric">{{ m.encaminhamentos_solicitados }}</p>
+            <p class="hint">Total de solicitações emitidas no escopo selecionado</p>
+          </article>
 
-        <article class="card">
-          <h2>Guias de Encaminhamento (e-SUS Reg)</h2>
-          <p class="metric">{{ m.guias_esus_reg }}</p>
-          <p class="hint">
-            Tabela <code>tb_guia_encaminhamento</code> • Especialidade:
-            <strong>{{ m.nome_especialidade_alvo }}</strong>
-          </p>
-        </article>
+          <article class="card">
+            <h2>Cidadãos Únicos</h2>
+            <p class="metric">{{ m.cidadaos_unicos }}</p>
+            <p class="hint">Pacientes distintos com ao menos um encaminhamento</p>
+          </article>
 
-        <article class="card">
-          <h2>Encaminhamentos Emitidos pelo Profissional (CBO)</h2>
-          <p class="metric">{{ m.encaminhamentos_emitidos_pelo_cbo }}</p>
-          <p class="hint">
-            {% if m.cbo_associado %}
-              Profissional CBO <code>{{ m.cbo_associado }}</code>
-              {% if m.nome_cbo_associado %}— <strong>{{ m.nome_cbo_associado }}</strong>{% endif %}
-            {% else %}
-              Sem CBO vinculado diretamente à origem selecionada
-            {% endif %}
-          </p>
-        </article>
+          <article class="card">
+            <h2>Taxa de Duplicidade</h2>
+            <p class="metric">{{ "%.1f"|format(m.taxa_duplicidade_pct) }}%</p>
+            <p class="hint">
+              {{ m.encaminhamentos_solicitados - m.cidadaos_unicos }}
+              solicitação(ões) adicional(is) para o mesmo cidadão
+            </p>
+          </article>
+        </section>
 
-        <article class="card">
-          <h2>Atendimentos do Profissional por CBO (Transacional)</h2>
-          <p class="metric">{{ m.atendimentos_transacional_cbo }}</p>
+        <section class="table-card">
+          <h2>
+            Evolução por {{ 'Semana' if painel.agrupamento == 'semana' else 'Mês' }}
+            — {{ m.nome_especialidade_alvo }}
+          </h2>
           <p class="hint">
-            Tabela <code>tb_atend_prof</code> •
-            {% if m.cbo_associado %}
-              Profissional CBO <code>{{ m.cbo_associado }}</code>
-              {% if m.nome_cbo_associado %}({{ m.nome_cbo_associado }}){% endif %}
-            {% else %}
-              Todos os profissionais/lotações
-            {% endif %}
+            Resumo gerencial ordenado do período mais recente para o mais antigo.
           </p>
-        </article>
 
-        <article class="card">
-          <h2>Fichas de Atendimento Individual (Analítico)</h2>
-          <p class="metric">{{ m.atendimentos_analitico_cbo }}</p>
+          {% if painel.serie_temporal %}
+            <table>
+              <thead>
+                <tr>
+                  <th>Período</th>
+                  <th class="num">Encaminhamentos Solicitados</th>
+                  <th class="num">Cidadãos Únicos</th>
+                  <th class="num">Taxa de Duplicidade</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in painel.serie_temporal %}
+                  <tr>
+                    <td>
+                      <strong>{{ row.rotulo_periodo }}</strong>
+                      {% if painel.agrupamento == 'semana' %}
+                        <span class="badge-iso">{{ row.codigo_iso }}</span>
+                      {% endif %}
+                    </td>
+                    <td class="num">{{ row.encaminhamentos_solicitados }}</td>
+                    <td class="num">{{ row.cidadaos_unicos }}</td>
+                    <td class="num">{{ "%.1f"|format(row.taxa_duplicidade_pct) }}%</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="hint">Nenhum registro datado encontrado para os filtros selecionados.</p>
+          {% endif %}
+        </section>
+      </div>
+
+      <!-- ABA 2: AUDITORIA TÉCNICA (DBA) -->
+      <div id="panel-dba" class="tab-panel" role="tabpanel" aria-labelledby="tab-dba" hidden>
+        <div class="context-banner">
+          <strong>Integridade ETL (Transacional × Analítico):</strong>
+          {% if m.divergencia_etl == 0 %}
+            Camadas 100% sincronizadas (<code>{{ m.encaminhamentos_transacional }}</code> registros em ambas).
+          {% else %}
+            Diferença de <strong>{{ m.divergencia_etl }}</strong> registro(s) entre
+            <code>tb_encaminhamento</code> e <code>tb_fat_atd_ind_encaminhamentos</code>.
+          {% endif %}
+        </div>
+
+        <section class="grid">
+          <article class="card">
+            <h2>Encaminhamentos (Transacional)</h2>
+            <p class="metric">{{ m.encaminhamentos_transacional }}</p>
+            <p class="hint">
+              Prontuários únicos: <strong>{{ m.cidadaos_unicos_transacional }}</strong> •
+              <code>tb_encaminhamento</code>
+            </p>
+          </article>
+
+          <article class="card">
+            <h2>Encaminhamentos (Analítico)</h2>
+            <p class="metric">{{ m.encaminhamentos_analitico_destino }}</p>
+            <p class="hint">
+              Cidadãos únicos (PEC/CPF/CNS): <strong>{{ m.cidadaos_unicos_analitico }}</strong> •
+              <code>tb_fat_atd_ind_encaminhamentos</code>
+            </p>
+          </article>
+
+          <article class="card">
+            <h2>Guias de Encaminhamento (e-SUS Reg)</h2>
+            <p class="metric">{{ m.guias_esus_reg }}</p>
+            <p class="hint">Tabela <code>tb_guia_encaminhamento</code> (módulo interno e-SUS)</p>
+          </article>
+
+          <article class="card">
+            <h2>Encaminhamentos Emitidos pelo CBO</h2>
+            <p class="metric">{{ m.encaminhamentos_emitidos_pelo_cbo }}</p>
+            <p class="hint">
+              {% if m.cbo_associado %}
+                CBO <code>{{ m.cbo_associado }}</code> — {{ m.nome_cbo_associado or '' }}
+              {% else %}
+                Sem CBO vinculado diretamente à origem selecionada
+              {% endif %}
+            </p>
+          </article>
+
+          <article class="card">
+            <h2>Atendimentos do Profissional (Transacional)</h2>
+            <p class="metric">{{ m.atendimentos_transacional_cbo }}</p>
+            <p class="hint">Tabela <code>tb_atend_prof</code></p>
+          </article>
+
+          <article class="card">
+            <h2>Fichas de Atendimento Individual (Analítico)</h2>
+            <p class="metric">{{ m.atendimentos_analitico_cbo }}</p>
+            <p class="hint">Tabela <code>tb_fat_atendimento_individual</code></p>
+          </article>
+        </section>
+
+        <section class="table-card">
+          <h2>Comparativo Técnico entre Camadas (PostgreSQL 18)</h2>
           <p class="hint">
-            Tabela <code>tb_fat_atendimento_individual</code> •
-            {% if m.cbo_associado %}
-              Profissional CBO <code>{{ m.cbo_associado }}</code>
-              {% if m.nome_cbo_associado %}({{ m.nome_cbo_associado }}){% endif %}
-            {% else %}
-              Todas as fichas individuais
-            {% endif %}
+            Reconciliação cronológica entre prontuário transacional, fato analítico e regulação interna.
           </p>
-        </article>
-      </section>
+
+          {% if painel.serie_temporal %}
+            <table>
+              <thead>
+                <tr>
+                  <th>Código ISO</th>
+                  <th>Período</th>
+                  <th class="num">Encam. (Trans.)</th>
+                  <th class="num">Prontuários (Trans.)</th>
+                  <th class="num">Encam. (Analít.)</th>
+                  <th class="num">Cidadãos (Analít.)</th>
+                  <th class="num">Guias e-SUS Reg</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for row in painel.serie_temporal %}
+                  <tr>
+                    <td><code>{{ row.codigo_iso }}</code></td>
+                    <td>{{ row.rotulo_periodo }}</td>
+                    <td class="num">{{ row.encaminhamentos_transacional }}</td>
+                    <td class="num">{{ row.cidadaos_unicos_transacional }}</td>
+                    <td class="num">{{ row.encaminhamentos_analitico }}</td>
+                    <td class="num">{{ row.cidadaos_unicos_analitico }}</td>
+                    <td class="num">{{ row.guias_esus_reg }}</td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="hint">Nenhum registro datado encontrado para os filtros selecionados.</p>
+          {% endif %}
+        </section>
+      </div>
     {% endif %}
   </div>
 
   <script nonce="{{ csp_nonce }}">
     document.addEventListener("DOMContentLoaded", () => {
-      const selectEspecialidade = document.getElementById("especialidade");
-      const formFiltro = document.getElementById("form-filtro");
       const btnImprimir = document.getElementById("btn-imprimir");
-
-      if (selectEspecialidade && formFiltro) {
-        selectEspecialidade.addEventListener("change", () => {
-          formFiltro.submit();
-        });
-      }
-
       if (btnImprimir) {
-        btnImprimir.addEventListener("click", () => {
-          window.print();
-        });
+        btnImprimir.addEventListener("click", () => window.print());
       }
+
+      const tabButtons = document.querySelectorAll('[role="tab"]');
+      const tabPanels = document.querySelectorAll('[role="tabpanel"]');
+
+      tabButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetId = btn.getAttribute("aria-controls");
+          tabButtons.forEach((item) => item.setAttribute("aria-selected", "false"));
+          tabPanels.forEach((panel) => {
+            panel.hidden = panel.id !== targetId;
+          });
+          btn.setAttribute("aria-selected", "true");
+        });
+      });
     });
   </script>
 </body>

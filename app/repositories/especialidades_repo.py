@@ -1,6 +1,6 @@
-"""Funções de leitura do catálogo de especialidades do e-SUS PEC."""
+"""Funções de leitura dos catálogos de especialidades e unidades de saúde do e-SUS PEC."""
 
-from typing import Literal, TypedDict, cast
+from typing import Literal, TypedDict
 
 import psycopg
 from psycopg.rows import DictRow
@@ -14,7 +14,7 @@ class RepositoryQueryError(RuntimeError):
 
 
 class EspecialidadeOption(TypedDict):
-    """Estrutura de cada item exibido no dropdown de especialidades."""
+    """Item exibido no seletor de especialidades."""
 
     chave_filtro: str
     origem: OrigemEspecialidade
@@ -24,7 +24,14 @@ class EspecialidadeOption(TypedDict):
     no_cbo: str | None
 
 
-_ORIGENS_VALIDAS: frozenset[str] = frozenset({"sisreg", "dim", "esus_reg"})
+class UnidadeSaudeOption(TypedDict):
+    """Item exibido no seletor de Unidades de Saúde (UBS)."""
+
+    co_unidade_saude: int
+    no_unidade_saude: str
+    nu_cnes: str | None
+    ativo: bool
+
 
 _SQL_LISTAR_ESPECIALIDADES = """
     SELECT
@@ -34,8 +41,7 @@ _SQL_LISTAR_ESPECIALIDADES = """
         c.co_cbo_2002 AS nu_cbo,
         TRIM(c.no_cbo) AS no_cbo
     FROM public.tb_especialidade_sisreg es
-    LEFT JOIN public.tb_cbo c
-           ON c.co_cbo = es.co_cbo
+    LEFT JOIN public.tb_cbo c ON c.co_cbo = es.co_cbo
     WHERE es.ds_especialidade_sisreg IS NOT NULL
 
     UNION ALL
@@ -68,6 +74,17 @@ _SQL_LISTAR_ESPECIALIDADES = """
     ORDER BY nome_exibicao ASC, origem ASC;
 """
 
+_SQL_LISTAR_UNIDADES = """
+    SELECT
+        u.co_seq_unidade_saude,
+        TRIM(u.no_unidade_saude) AS no_unidade_saude,
+        NULLIF(TRIM(COALESCE(u.nu_cnes, '')), '') AS nu_cnes,
+        (COALESCE(u.st_ativo, 1) = 1) AS ativo
+    FROM public.tb_unidade_saude u
+    WHERE u.no_unidade_saude IS NOT NULL
+    ORDER BY ativo DESC, TRIM(u.no_unidade_saude) ASC;
+"""
+
 
 def listar_opcoes_dropdown(
     pool: ConnectionPool[psycopg.Connection[DictRow]],
@@ -85,9 +102,9 @@ def listar_opcoes_dropdown(
     opcoes: list[EspecialidadeOption] = []
     for row in rows:
         origem_str = str(row["origem"])
-        if origem_str not in _ORIGENS_VALIDAS:
+        if origem_str not in ("sisreg", "dim", "esus_reg"):
             continue
-        origem = cast("OrigemEspecialidade", origem_str)
+        origem: OrigemEspecialidade = origem_str
         codigo = int(row["codigo_interno"])
         nu_cbo_raw = row["nu_cbo"]
         no_cbo_raw = row["no_cbo"]
@@ -102,3 +119,30 @@ def listar_opcoes_dropdown(
             }
         )
     return opcoes
+
+
+def listar_unidades_saude(
+    pool: ConnectionPool[psycopg.Connection[DictRow]],
+) -> list[UnidadeSaudeOption]:
+    """Retorna todas as Unidades de Saúde (ativas e históricas) sem omissão."""
+    try:
+        with pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(_SQL_LISTAR_UNIDADES)
+            rows = cur.fetchall()
+    except (psycopg.DatabaseError, PoolTimeout) as exc:
+        raise RepositoryQueryError(
+            "Erro ao consultar o catálogo de Unidades de Saúde no PostgreSQL."
+        ) from exc
+
+    unidades: list[UnidadeSaudeOption] = []
+    for row in rows:
+        cnes_raw = row["nu_cnes"]
+        unidades.append(
+            {
+                "co_unidade_saude": int(row["co_seq_unidade_saude"]),
+                "no_unidade_saude": str(row["no_unidade_saude"]),
+                "nu_cnes": str(cnes_raw) if cnes_raw is not None else None,
+                "ativo": bool(row["ativo"]),
+            }
+        )
+    return unidades

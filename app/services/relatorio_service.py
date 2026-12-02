@@ -1,36 +1,46 @@
-"""Funções de validação de filtros e montagem do painel."""
+"""Validação de filtros multidimensionais, montagem do DTO e exportação CSV segura."""
 
-from typing import TypedDict, cast
+import csv
+import io
+from datetime import date
+from typing import TypedDict
 
 import psycopg
 from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 
 from app.repositories.encaminhamentos_repo import (
+    FiltroConsulta,
+    GranularidadeTempo,
     MetricasEspecialidade,
-    obter_metricas_gerais,
-    obter_metricas_por_filtro,
+    PontoSerieTemporal,
+    apurar_metricas_e_serie,
 )
 from app.repositories.especialidades_repo import (
     EspecialidadeOption,
     OrigemEspecialidade,
+    UnidadeSaudeOption,
     listar_opcoes_dropdown,
+    listar_unidades_saude,
 )
 
 
 class FiltroEspecialidadeInvalidoError(ValueError):
-    """Exceção específica para parâmetros de filtro malformados ou inexistentes."""
+    """Exceção específica para parâmetros de filtro malformados ou inconsistentes."""
 
 
 class PainelRelatorioDTO(TypedDict):
     """Dados prontos para renderização no template Jinja2."""
 
     especialidades: list[EspecialidadeOption]
+    unidades_saude: list[UnidadeSaudeOption]
     selecionada: EspecialidadeOption | None
+    unidade_selecionada: UnidadeSaudeOption | None
+    data_inicio: str
+    data_fim: str
+    agrupamento: GranularidadeTempo
     metricas: MetricasEspecialidade
-
-
-_ORIGENS_PERMITIDAS: frozenset[str] = frozenset({"sisreg", "dim", "esus_reg"})
+    serie_temporal: list[PontoSerieTemporal]
 
 
 def _parsear_filtro(valor: str) -> tuple[OrigemEspecialidade, int]:
@@ -38,11 +48,11 @@ def _parsear_filtro(valor: str) -> tuple[OrigemEspecialidade, int]:
     partes = valor.split(":", maxsplit=1)
     if len(partes) != 2:
         raise FiltroEspecialidadeInvalidoError(
-            "Formato de filtro inválido. Esperado '<origem>:<codigo>'."
+            "Formato de especialidade inválido. Esperado '<origem>:<codigo>'."
         )
 
     origem_raw, codigo_raw = partes
-    if origem_raw not in _ORIGENS_PERMITIDAS:
+    if origem_raw not in ("sisreg", "dim", "esus_reg"):
         raise FiltroEspecialidadeInvalidoError(
             f"Origem de especialidade desconhecida: '{origem_raw}'."
         )
@@ -57,39 +67,166 @@ def _parsear_filtro(valor: str) -> tuple[OrigemEspecialidade, int]:
     if codigo <= 0:
         raise FiltroEspecialidadeInvalidoError("O código da especialidade deve ser maior que zero.")
 
-    origem = cast("OrigemEspecialidade", origem_raw)
+    origem: OrigemEspecialidade = origem_raw
     return origem, codigo
+
+
+def _parsear_unidade_id(valor: str | None) -> int | None:
+    limpo = (valor or "").strip()
+    if not limpo:
+        return None
+    try:
+        uid = int(limpo)
+    except ValueError as exc:
+        raise FiltroEspecialidadeInvalidoError("Código de Unidade de Saúde inválido.") from exc
+    if uid <= 0:
+        raise FiltroEspecialidadeInvalidoError("Código de Unidade de Saúde deve ser positivo.")
+    return uid
+
+
+def _parsear_data(valor: str | None, nome_campo: str) -> date | None:
+    limpo = (valor or "").strip()
+    if not limpo:
+        return None
+    try:
+        return date.fromisoformat(limpo)
+    except ValueError as exc:
+        raise FiltroEspecialidadeInvalidoError(
+            f"Data inválida em '{nome_campo}'. Utilize o formato AAAA-MM-DD."
+        ) from exc
+
+
+def _normalizar_agrupamento(valor: str | None) -> GranularidadeTempo:
+    limpo = (valor or "semana").strip().lower()
+    if limpo not in ("semana", "mes"):
+        raise FiltroEspecialidadeInvalidoError(
+            "Agrupamento inválido. Valores permitidos: 'semana' ou 'mes'."
+        )
+    agrupamento: GranularidadeTempo = limpo
+    return agrupamento
 
 
 def carregar_painel(
     pool: ConnectionPool[psycopg.Connection[DictRow]],
     filtro_bruto: str | None,
+    unidade_bruta: str | None = None,
+    data_inicio_bruta: str | None = None,
+    data_fim_bruta: str | None = None,
+    agrupamento_bruto: str | None = "semana",
 ) -> PainelRelatorioDTO:
-    """Carrega todas as especialidades no dropdown e apura os indicadores."""
+    """Valida filtros, carrega catálogos e apura indicadores e série temporal."""
     opcoes = listar_opcoes_dropdown(pool)
+    unidades = listar_unidades_saude(pool)
+
     filtro_limpo = (filtro_bruto or "").strip()
+    origem: OrigemEspecialidade | None = None
+    codigo: int | None = None
+    selecionada: EspecialidadeOption | None = None
 
-    if not filtro_limpo:
-        metricas = obter_metricas_gerais(pool)
-        return {
-            "especialidades": opcoes,
-            "selecionada": None,
-            "metricas": metricas,
-        }
+    if filtro_limpo:
+        origem, codigo = _parsear_filtro(filtro_limpo)
+        indice_opcoes = {item["chave_filtro"]: item for item in opcoes}
+        chave_normalizada = f"{origem}:{codigo}"
+        selecionada = indice_opcoes.get(chave_normalizada)
+        if selecionada is None:
+            raise FiltroEspecialidadeInvalidoError(
+                f"A especialidade '{chave_normalizada}' não existe no cadastro atual."
+            )
 
-    origem, codigo = _parsear_filtro(filtro_limpo)
-    indice_opcoes = {item["chave_filtro"]: item for item in opcoes}
-    chave_normalizada = f"{origem}:{codigo}"
+    unidade_id = _parsear_unidade_id(unidade_bruta)
+    unidade_selecionada: UnidadeSaudeOption | None = None
+    if unidade_id is not None:
+        indice_unidades = {u["co_unidade_saude"]: u for u in unidades}
+        unidade_selecionada = indice_unidades.get(unidade_id)
+        if unidade_selecionada is None:
+            raise FiltroEspecialidadeInvalidoError(
+                f"A Unidade de Saúde '{unidade_id}' não foi encontrada no cadastro."
+            )
 
-    selecionada = indice_opcoes.get(chave_normalizada)
-    if selecionada is None:
-        raise FiltroEspecialidadeInvalidoError(
-            f"A especialidade '{chave_normalizada}' não existe no cadastro atual."
-        )
+    dt_inicio = _parsear_data(data_inicio_bruta, "Data Início")
+    dt_fim = _parsear_data(data_fim_bruta, "Data Fim")
+    if dt_inicio is not None and dt_fim is not None and dt_inicio > dt_fim:
+        raise FiltroEspecialidadeInvalidoError("A Data Início não pode ser posterior à Data Fim.")
 
-    metricas = obter_metricas_por_filtro(pool, origem, codigo)
+    agrupamento = _normalizar_agrupamento(agrupamento_bruto)
+
+    consulta: FiltroConsulta = {
+        "origem": origem,
+        "codigo_interno": codigo,
+        "unidade_saude_id": unidade_id,
+        "data_inicio": dt_inicio,
+        "data_fim": dt_fim,
+        "granularidade": agrupamento,
+    }
+    metricas, serie = apurar_metricas_e_serie(pool, consulta)
+
     return {
         "especialidades": opcoes,
+        "unidades_saude": unidades,
         "selecionada": selecionada,
+        "unidade_selecionada": unidade_selecionada,
+        "data_inicio": dt_inicio.isoformat() if dt_inicio is not None else "",
+        "data_fim": dt_fim.isoformat() if dt_fim is not None else "",
+        "agrupamento": agrupamento,
         "metricas": metricas,
+        "serie_temporal": serie,
     }
+
+
+def _sanitizar_celula_csv(valor: str) -> str:
+    """Previne CSV Formula Injection (OWASP) neutralizando prefixos de fórmula."""
+    if valor.lstrip().startswith(("=", "+", "-", "@", "\t", "\r")):
+        return f"'{valor}"
+    return valor
+
+
+def gerar_csv_serie_temporal(painel: PainelRelatorioDTO) -> str:
+    """Serializa apenas dados agregados por período (sem PII / LGPD)."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=";", lineterminator="\n")
+    writer.writerow(
+        [
+            "Codigo_ISO",
+            "Periodo",
+            "Inicio_Periodo",
+            "Fim_Periodo",
+            "Especialidade",
+            "Unidade_Saude",
+            "Encaminhamentos_Solicitados",
+            "Cidadaos_Unicos",
+            "Taxa_Duplicidade_Pct",
+            "Encaminhamentos_Transacional",
+            "Cidadaos_Unicos_Transacional",
+            "Encaminhamentos_Analitico",
+            "Cidadaos_Unicos_Analitico",
+            "Guias_eSUS_Reg",
+        ]
+    )
+
+    nome_esp = _sanitizar_celula_csv(painel["metricas"]["nome_especialidade_alvo"])
+    unidade = painel["unidade_selecionada"]
+    nome_ubs = _sanitizar_celula_csv(
+        unidade["no_unidade_saude"] if unidade is not None else "Todas as Unidades"
+    )
+
+    for ponto in painel["serie_temporal"]:
+        writer.writerow(
+            [
+                _sanitizar_celula_csv(ponto["codigo_iso"]),
+                _sanitizar_celula_csv(ponto["rotulo_periodo"]),
+                ponto["inicio_periodo"].isoformat(),
+                ponto["fim_periodo"].isoformat(),
+                nome_esp,
+                nome_ubs,
+                ponto["encaminhamentos_solicitados"],
+                ponto["cidadaos_unicos"],
+                f"{ponto['taxa_duplicidade_pct']:.1f}",
+                ponto["encaminhamentos_transacional"],
+                ponto["cidadaos_unicos_transacional"],
+                ponto["encaminhamentos_analitico"],
+                ponto["cidadaos_unicos_analitico"],
+                ponto["guias_esus_reg"],
+            ]
+        )
+
+    return "\ufeff" + buffer.getvalue()
