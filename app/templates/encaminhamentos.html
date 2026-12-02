@@ -148,6 +148,14 @@
     th, td { padding: 0.7rem 0.8rem; border-bottom: 1px solid var(--border); text-align: left; }
     th { background: #f8fafc; font-weight: 600; color: var(--text); }
     td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    tr.clickable-row { cursor: pointer; transition: background-color 0.12s ease; }
+    tr.clickable-row:hover { background-color: #f0f7ff; }
+    a.row-link {
+      color: var(--primary);
+      font-weight: 700;
+      text-decoration: none;
+    }
+    a.row-link:hover { text-decoration: underline; }
     @media print {
       @page { size: A4 portrait; margin: 12mm; }
       body { background: #fff; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -311,7 +319,7 @@
             — {{ m.nome_especialidade_alvo }}
           </h2>
           <p class="hint">
-            Resumo gerencial ordenado do período mais recente para o mais antigo.
+            Clique em qualquer linha para abrir a relação de cidadãos únicos e encaminhamentos solicitados naquele período.
           </p>
 
           {% if painel.serie_temporal %}
@@ -326,9 +334,10 @@
               </thead>
               <tbody>
                 {% for row in painel.serie_temporal %}
-                  <tr>
+                  {% set url_detalhe = "/detalhes?especialidade=" ~ ((sel.chave_filtro if sel else '') | urlencode) ~ "&unidade_saude=" ~ ((ubs.co_unidade_saude | string if ubs else '') | urlencode) ~ "&data_inicio=" ~ (row.inicio_periodo.isoformat() | urlencode) ~ "&data_fim=" ~ (row.fim_periodo.isoformat() | urlencode) ~ "&agrupamento=" ~ (painel.agrupamento | urlencode) %}
+                  <tr class="clickable-row" data-href="{{ url_detalhe }}">
                     <td>
-                      <strong>{{ row.rotulo_periodo }}</strong>
+                      <a class="row-link" href="{{ url_detalhe }}">{{ row.rotulo_periodo }}</a>
                       {% if painel.agrupamento == 'semana' %}
                         <span class="badge-iso">{{ row.codigo_iso }}</span>
                       {% endif %}
@@ -467,6 +476,18 @@
             panel.hidden = panel.id !== targetId;
           });
           btn.setAttribute("aria-selected", "true");
+        });
+      });
+
+      document.querySelectorAll("tr.clickable-row[data-href]").forEach((row) => {
+        row.addEventListener("click", (event) => {
+          if (event.target instanceof Element && event.target.closest("a")) {
+            return;
+          }
+          const destino = row.getAttribute("data-href");
+          if (destino) {
+            window.location.assign(destino);
+          }
         });
       });
     });

@@ -1,4 +1,4 @@
-"""Ponto de entrada ASGI (FastAPI) com controles OWASP e exportação CSV agregada."""
+"""Ponto de entrada ASGI (FastAPI) com controles OWASP, drill-down e exportação CSV."""
 
 import os
 import secrets
@@ -19,6 +19,7 @@ from app.db import close_pool, create_pool, get_db_pool, open_pool
 from app.repositories.especialidades_repo import RepositoryQueryError
 from app.services.relatorio_service import (
     FiltroEspecialidadeInvalidoError,
+    carregar_detalhes_periodo,
     carregar_painel,
     gerar_csv_serie_temporal,
 )
@@ -29,6 +30,7 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 _FILTRO_ESP_REGEX = r"^$|^(sisreg|dim|esus_reg):[1-9]\d{0,9}$"
 _FILTRO_INT_REGEX = r"^$|^[1-9]\d{0,9}$"
 _FILTRO_DATA_REGEX = r"^$|^\d{4}-\d{2}-\d{2}$"
+_DATA_OBRIGATORIA_REGEX = r"^\d{4}-\d{2}-\d{2}$"
 _AGRUPAMENTO_REGEX = r"^(semana|mes)$"
 
 
@@ -57,7 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application = FastAPI(
         title="e-SUS PEC — Painel de Encaminhamentos e Atendimentos",
-        version="0.4.0",
+        version="0.5.0",
         lifespan=lifespan,
         docs_url=None if is_prod else "/docs",
         redoc_url=None if is_prod else "/redoc",
@@ -177,6 +179,76 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     "csp_nonce": csp_nonce,
                 },
             )
+
+    @application.get("/detalhes", response_class=HTMLResponse)
+    def exibir_detalhes_periodo(
+        request: Request,
+        pool: Annotated[ConnectionPool[Connection[DictRow]], Depends(get_db_pool)],
+        data_inicio: Annotated[
+            str,
+            Query(min_length=10, max_length=10, pattern=_DATA_OBRIGATORIA_REGEX),
+        ],
+        data_fim: Annotated[
+            str,
+            Query(min_length=10, max_length=10, pattern=_DATA_OBRIGATORIA_REGEX),
+        ],
+        especialidade: Annotated[
+            str | None,
+            Query(max_length=32, pattern=_FILTRO_ESP_REGEX),
+        ] = None,
+        unidade_saude: Annotated[
+            str | None,
+            Query(max_length=16, pattern=_FILTRO_INT_REGEX),
+        ] = None,
+        agrupamento: Annotated[
+            str,
+            Query(max_length=10, pattern=_AGRUPAMENTO_REGEX),
+        ] = "semana",
+    ) -> HTMLResponse:
+        """Renderiza os cidadãos únicos e encaminhamentos solicitados em um período."""
+        csp_nonce: str = request.state.csp_nonce
+
+        try:
+            detalhes = carregar_detalhes_periodo(
+                pool,
+                especialidade,
+                unidade_saude,
+                data_inicio,
+                data_fim,
+                agrupamento,
+            )
+        except FiltroEspecialidadeInvalidoError as exc:
+            return templates.TemplateResponse(
+                request=request,
+                name="detalhes_periodo.html",
+                context={
+                    "detalhes": None,
+                    "erro_usuario": str(exc),
+                    "csp_nonce": csp_nonce,
+                },
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            )
+        except RepositoryQueryError as exc:
+            return templates.TemplateResponse(
+                request=request,
+                name="detalhes_periodo.html",
+                context={
+                    "detalhes": None,
+                    "erro_usuario": str(exc),
+                    "csp_nonce": csp_nonce,
+                },
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return templates.TemplateResponse(
+            request=request,
+            name="detalhes_periodo.html",
+            context={
+                "detalhes": detalhes,
+                "erro_usuario": None,
+                "csp_nonce": csp_nonce,
+            },
+        )
 
     @application.get("/exportar.csv", response_class=PlainTextResponse)
     def exportar_serie_csv(

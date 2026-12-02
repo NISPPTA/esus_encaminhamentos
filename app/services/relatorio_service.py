@@ -1,4 +1,4 @@
-"""Validação de filtros multidimensionais, montagem do DTO e exportação CSV segura."""
+"""Validação de filtros multidimensionais, montagem dos DTOs e exportação CSV segura."""
 
 import csv
 import io
@@ -10,11 +10,14 @@ from psycopg.rows import DictRow
 from psycopg_pool import ConnectionPool
 
 from app.repositories.encaminhamentos_repo import (
+    CidadaoUnicoDetalhe,
+    EncaminhamentoDetalhe,
     FiltroConsulta,
     GranularidadeTempo,
     MetricasEspecialidade,
     PontoSerieTemporal,
     apurar_metricas_e_serie,
+    listar_detalhes_periodo,
 )
 from app.repositories.especialidades_repo import (
     EspecialidadeOption,
@@ -30,7 +33,7 @@ class FiltroEspecialidadeInvalidoError(ValueError):
 
 
 class PainelRelatorioDTO(TypedDict):
-    """Dados prontos para renderização no template Jinja2."""
+    """Dados prontos para renderização no template principal."""
 
     especialidades: list[EspecialidadeOption]
     unidades_saude: list[UnidadeSaudeOption]
@@ -41,6 +44,23 @@ class PainelRelatorioDTO(TypedDict):
     agrupamento: GranularidadeTempo
     metricas: MetricasEspecialidade
     serie_temporal: list[PontoSerieTemporal]
+
+
+class DetalhesPeriodoDTO(TypedDict):
+    """Dados prontos para renderização da página de detalhamento de um período."""
+
+    nome_especialidade: str
+    nome_unidade: str
+    rotulo_periodo: str
+    data_inicio: str
+    data_fim: str
+    agrupamento: GranularidadeTempo
+    especialidade_param: str
+    unidade_param: str
+    total_solicitados: int
+    total_cidadaos_unicos: int
+    cidadaos_unicos: list[CidadaoUnicoDetalhe]
+    encaminhamentos: list[EncaminhamentoDetalhe]
 
 
 def _parsear_filtro(valor: str) -> tuple[OrigemEspecialidade, int]:
@@ -170,6 +190,87 @@ def carregar_painel(
         "agrupamento": agrupamento,
         "metricas": metricas,
         "serie_temporal": serie,
+    }
+
+
+def carregar_detalhes_periodo(
+    pool: ConnectionPool[psycopg.Connection[DictRow]],
+    filtro_bruto: str | None,
+    unidade_bruta: str | None,
+    data_inicio_bruta: str,
+    data_fim_bruta: str,
+    agrupamento_bruto: str | None = "semana",
+) -> DetalhesPeriodoDTO:
+    """Valida parâmetros do período clicado e retorna cidadãos únicos e encaminhamentos."""
+    opcoes = listar_opcoes_dropdown(pool)
+    unidades = listar_unidades_saude(pool)
+
+    filtro_limpo = (filtro_bruto or "").strip()
+    origem: OrigemEspecialidade | None = None
+    codigo: int | None = None
+    nome_especialidade = "Todas as especialidades cadastradas"
+
+    if filtro_limpo:
+        origem, codigo = _parsear_filtro(filtro_limpo)
+        indice_opcoes = {item["chave_filtro"]: item for item in opcoes}
+        chave_normalizada = f"{origem}:{codigo}"
+        selecionada = indice_opcoes.get(chave_normalizada)
+        if selecionada is None:
+            raise FiltroEspecialidadeInvalidoError(
+                f"A especialidade '{chave_normalizada}' não existe no cadastro atual."
+            )
+        nome_especialidade = selecionada["nome_exibicao"]
+
+    unidade_id = _parsear_unidade_id(unidade_bruta)
+    nome_unidade = "Todas as Unidades de Saúde"
+    if unidade_id is not None:
+        indice_unidades = {u["co_unidade_saude"]: u for u in unidades}
+        unidade_selecionada = indice_unidades.get(unidade_id)
+        if unidade_selecionada is None:
+            raise FiltroEspecialidadeInvalidoError(
+                f"A Unidade de Saúde '{unidade_id}' não foi encontrada no cadastro."
+            )
+        nome_unidade = unidade_selecionada["no_unidade_saude"]
+
+    dt_inicio = _parsear_data(data_inicio_bruta, "Data Início")
+    dt_fim = _parsear_data(data_fim_bruta, "Data Fim")
+    if dt_inicio is None or dt_fim is None:
+        raise FiltroEspecialidadeInvalidoError(
+            "Os parâmetros 'data_inicio' e 'data_fim' são obrigatórios para o detalhamento."
+        )
+    if dt_inicio > dt_fim:
+        raise FiltroEspecialidadeInvalidoError("A Data Início não pode ser posterior à Data Fim.")
+
+    agrupamento = _normalizar_agrupamento(agrupamento_bruto)
+    rotulo_periodo = (
+        dt_inicio.strftime("%m/%Y")
+        if agrupamento == "mes"
+        else f"{dt_inicio.strftime('%d/%m/%Y')} a {dt_fim.strftime('%d/%m/%Y')}"
+    )
+
+    consulta: FiltroConsulta = {
+        "origem": origem,
+        "codigo_interno": codigo,
+        "unidade_saude_id": unidade_id,
+        "data_inicio": dt_inicio,
+        "data_fim": dt_fim,
+        "granularidade": agrupamento,
+    }
+    cidadaos_unicos, encaminhamentos = listar_detalhes_periodo(pool, consulta)
+
+    return {
+        "nome_especialidade": nome_especialidade,
+        "nome_unidade": nome_unidade,
+        "rotulo_periodo": rotulo_periodo,
+        "data_inicio": dt_inicio.isoformat(),
+        "data_fim": dt_fim.isoformat(),
+        "agrupamento": agrupamento,
+        "especialidade_param": filtro_limpo,
+        "unidade_param": str(unidade_id) if unidade_id is not None else "",
+        "total_solicitados": len(encaminhamentos),
+        "total_cidadaos_unicos": len(cidadaos_unicos),
+        "cidadaos_unicos": cidadaos_unicos,
+        "encaminhamentos": encaminhamentos,
     }
 
 

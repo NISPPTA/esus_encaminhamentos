@@ -1,6 +1,6 @@
-"""Consultas DBA parametrizadas de encaminhamentos, cidadãos únicos e série temporal."""
+"""Consultas DBA parametrizadas de encaminhamentos, cidadãos únicos e detalhamento."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Literal, TypedDict
 
 import psycopg
@@ -58,6 +58,32 @@ class PontoSerieTemporal(TypedDict):
     encaminhamentos_analitico: int
     cidadaos_unicos_analitico: int
     guias_esus_reg: int
+
+
+class CidadaoUnicoDetalhe(TypedDict):
+    """Resumo individual de cada cidadão único atendido no período."""
+
+    chave_cidadao: str
+    nome_cidadao: str
+    data_nascimento: str
+    cpf_mascarado: str
+    cns_mascarado: str
+    total_encaminhamentos: int
+    unidades_solicitantes: str
+
+
+class EncaminhamentoDetalhe(TypedDict):
+    """Registro individual de solicitação de encaminhamento no período."""
+
+    co_encaminhamento: int
+    data_solicitacao: str
+    nome_cidadao: str
+    cpf_mascarado: str
+    unidade_saude: str
+    especialidade: str
+    cid_ciap: str
+    motivo_observacao: str
+    duplicado_no_periodo: bool
 
 
 _SQL_METRICAS_COMPLETO = """
@@ -453,6 +479,181 @@ _SQL_SERIE_TEMPORAL = """
     ORDER BY periodo DESC;
 """
 
+_SQL_DETALHES_TRANSACIONAL = """
+    WITH
+    alvo_esp AS (
+        SELECT
+            'sisreg'::text AS origem,
+            es.co_especialidade_sisreg AS codigo,
+            TRIM(es.ds_especialidade_sisreg) AS nome_alvo
+        FROM public.tb_especialidade_sisreg es
+        WHERE %(origem)s::text = 'sisreg'
+          AND es.co_especialidade_sisreg = %(codigo)s::bigint
+
+        UNION ALL
+
+        SELECT
+            'dim'::text AS origem,
+            de.co_seq_dim_especialidade AS codigo,
+            TRIM(de.ds_especialidade) AS nome_alvo
+        FROM public.tb_dim_especialidade de
+        WHERE %(origem)s::text = 'dim'
+          AND de.co_seq_dim_especialidade = %(codigo)s::bigint
+
+        UNION ALL
+
+        SELECT
+            'esus_reg'::text AS origem,
+            er.co_seq_espec_esus_reg AS codigo,
+            TRIM(er.no_especialidade) AS nome_alvo
+        FROM public.tb_especialidades_esus_reg er
+        WHERE %(origem)s::text = 'esus_reg'
+          AND er.co_seq_espec_esus_reg = %(codigo)s::bigint
+    )
+    SELECT DISTINCT ON (e.co_seq_encaminhamento)
+        e.co_seq_encaminhamento AS co_encaminhamento,
+        COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio) AS dt_solicitacao,
+        COALESCE(e.co_prontuario::text, 'enc-' || e.co_seq_encaminhamento::text) AS chave_cidadao,
+        COALESCE(
+            NULLIF(TRIM(COALESCE(c.no_social, '')), ''),
+            NULLIF(TRIM(COALESCE(c.no_cidadao, '')), ''),
+            'Cidadão não identificado (Prontuário ' || COALESCE(e.co_prontuario::text, 'N/I') || ')'
+        ) AS nome_cidadao,
+        c.dt_nascimento,
+        c.nu_cpf,
+        c.nu_cns,
+        COALESCE(TRIM(u.no_unidade_saude), 'Unidade não informada') AS unidade_saude,
+        COALESCE(TRIM(es.ds_especialidade_sisreg), 'Especialidade não informada') AS especialidade,
+        CASE
+            WHEN cid.nu_cid10 IS NOT NULL
+                THEN TRIM(cid.nu_cid10) || ' — ' || TRIM(COALESCE(cid.no_cid10, ''))
+            WHEN ciap.co_ciap IS NOT NULL
+                THEN TRIM(ciap.co_ciap) || ' — ' || TRIM(COALESCE(ciap.ds_ciap, ''))
+            ELSE 'Não informado'
+        END AS cid_ciap,
+        COALESCE(
+            NULLIF(TRIM(COALESCE(e.ds_motivo_encaminhamento, '')), ''),
+            NULLIF(TRIM(COALESCE(e.ds_observacao, '')), ''),
+            NULLIF(TRIM(COALESCE(e.ds_complemento, '')), ''),
+            '-'
+        ) AS motivo_observacao
+    FROM public.tb_encaminhamento e
+    LEFT JOIN public.tb_atend_prof ap ON ap.co_seq_atend_prof = e.co_atend_prof
+    LEFT JOIN public.tb_atend a ON a.co_seq_atend = ap.co_atend
+    LEFT JOIN public.tb_unidade_saude u ON u.co_seq_unidade_saude = a.co_unidade_saude
+    LEFT JOIN public.tb_prontuario p ON p.co_seq_prontuario = e.co_prontuario
+    LEFT JOIN public.tb_cidadao c ON c.co_seq_cidadao = p.co_cidadao
+    LEFT JOIN public.tb_especialidade_sisreg es
+           ON es.co_especialidade_sisreg = e.co_especialidade_sisreg
+    LEFT JOIN public.tb_cid10 cid ON cid.co_cid10 = e.co_cid10
+    LEFT JOIN public.tb_ciap ciap ON ciap.co_seq_ciap = e.co_ciap
+    LEFT JOIN alvo_esp ae ON TRUE
+    WHERE (
+        %(origem)s::text IS NULL
+        OR (%(origem)s::text = 'sisreg' AND e.co_especialidade_sisreg = %(codigo)s::bigint)
+        OR UPPER(TRIM(COALESCE(es.ds_especialidade_sisreg, '')))
+           = UPPER(TRIM(COALESCE(ae.nome_alvo, '')))
+    )
+    AND (%(unidade_id)s::bigint IS NULL OR a.co_unidade_saude = %(unidade_id)s::bigint)
+    AND (
+        %(data_inicio)s::date IS NULL
+        OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date >= %(data_inicio)s::date
+    )
+    AND (
+        %(data_fim)s::date IS NULL
+        OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date <= %(data_fim)s::date
+    )
+    ORDER BY
+        e.co_seq_encaminhamento DESC
+    LIMIT 2000;
+"""
+
+_SQL_DETALHES_ANALITICO = """
+    WITH
+    unidade_alvo AS (
+        SELECT
+            u.co_seq_unidade_saude,
+            NULLIF(TRIM(COALESCE(u.nu_cnes, '')), '') AS nu_cnes,
+            UPPER(TRIM(u.no_unidade_saude)) AS no_unidade
+        FROM public.tb_unidade_saude u
+        WHERE u.co_seq_unidade_saude = %(unidade_id)s::bigint
+    ),
+    alvo_esp AS (
+        SELECT
+            de.co_seq_dim_especialidade AS codigo,
+            TRIM(de.ds_especialidade) AS nome_alvo
+        FROM public.tb_dim_especialidade de
+        WHERE %(origem)s::text = 'dim'
+          AND de.co_seq_dim_especialidade = %(codigo)s::bigint
+    )
+    SELECT DISTINCT ON (fe.co_seq_fat_atd_ind_encaminham)
+        fe.co_seq_fat_atd_ind_encaminham AS co_encaminhamento,
+        dt.dt_registro AS dt_solicitacao,
+        COALESCE(
+            fe.co_fat_cidadao_pec::text,
+            NULLIF(TRIM(COALESCE(fe.nu_cpf_cidadao, '')), ''),
+            NULLIF(TRIM(COALESCE(fe.nu_cns_cidadao, '')), ''),
+            'fat-' || fe.co_seq_fat_atd_ind_encaminham::text
+        ) AS chave_cidadao,
+        COALESCE(
+            NULLIF(TRIM(COALESCE(fcp.no_social_cidadao, '')), ''),
+            NULLIF(TRIM(COALESCE(fcp.no_cidadao, '')), ''),
+            'Cidadão (Registro Analítico ' || fe.co_seq_fat_atd_ind_encaminham::text || ')'
+        ) AS nome_cidadao,
+        NULL::date AS dt_nascimento,
+        COALESCE(fcp.nu_cpf_cidadao, fe.nu_cpf_cidadao) AS nu_cpf,
+        COALESCE(fcp.nu_cns, fe.nu_cns_cidadao) AS nu_cns,
+        COALESCE(TRIM(du.no_unidade_saude), 'Unidade não informada') AS unidade_saude,
+        COALESCE(TRIM(de.ds_especialidade), 'Especialidade não informada') AS especialidade,
+        'Registro Analítico'::text AS cid_ciap,
+        '-'::text AS motivo_observacao
+    FROM public.tb_fat_atd_ind_encaminhamentos fe
+    LEFT JOIN public.tb_fat_cidadao_pec fcp
+           ON fcp.co_seq_fat_cidadao_pec = fe.co_fat_cidadao_pec
+    LEFT JOIN public.tb_dim_especialidade de
+           ON de.co_seq_dim_especialidade = fe.co_dim_especialidade
+    LEFT JOIN public.tb_dim_tempo dt ON dt.co_seq_dim_tempo = fe.co_dim_tempo
+    LEFT JOIN public.tb_dim_unidade_saude du
+           ON du.co_seq_dim_unidade_saude = fe.co_dim_unidade_saude_1
+    LEFT JOIN alvo_esp ae ON TRUE
+    WHERE (
+        %(origem)s::text IS NULL
+        OR (%(origem)s::text = 'dim' AND fe.co_dim_especialidade = %(codigo)s::bigint)
+        OR UPPER(TRIM(COALESCE(de.ds_especialidade, '')))
+           = UPPER(TRIM(COALESCE(ae.nome_alvo, '')))
+    )
+    AND (
+        %(unidade_id)s::bigint IS NULL
+        OR EXISTS (
+            SELECT 1
+            FROM unidade_alvo ua
+            WHERE (ua.nu_cnes IS NOT NULL AND TRIM(COALESCE(du.nu_cnes, '')) = ua.nu_cnes)
+               OR UPPER(TRIM(COALESCE(du.no_unidade_saude, ''))) = ua.no_unidade
+        )
+    )
+    AND (%(data_inicio)s::date IS NULL OR dt.dt_registro >= %(data_inicio)s::date)
+    AND (%(data_fim)s::date IS NULL OR dt.dt_registro <= %(data_fim)s::date)
+    ORDER BY
+        fe.co_seq_fat_atd_ind_encaminham DESC
+    LIMIT 2000;
+"""
+
+
+def _mascarar_cpf(cpf_raw: str | None) -> str:
+    """Mascara CPF conforme princípio da minimização (LGPD): ***.456.789-**."""
+    digitos = "".join(ch for ch in (cpf_raw or "") if ch.isdigit())
+    if len(digitos) != 11:
+        return "Não informado"
+    return f"***.{digitos[3:6]}.{digitos[6:9]}-**"
+
+
+def _mascarar_cns(cns_raw: str | None) -> str:
+    """Mascara Cartão Nacional de Saúde (CNS) conforme LGPD: 700********1234."""
+    digitos = "".join(ch for ch in (cns_raw or "") if ch.isdigit())
+    if len(digitos) < 11:
+        return "Não informado"
+    return f"{digitos[:3]}{'*' * (len(digitos) - 7)}{digitos[-4:]}"
+
 
 def _montar_params(filtro: FiltroConsulta) -> dict[str, object]:
     trunc_unit = "month" if filtro["granularidade"] == "mes" else "week"
@@ -605,3 +806,104 @@ def apurar_metricas_e_serie(
         )
 
     return metricas, serie
+
+
+def _normalizar_data_chave(valor: object) -> str:
+    if isinstance(valor, datetime):
+        return valor.date().isoformat()
+    if isinstance(valor, date):
+        return valor.isoformat()
+    return ""
+
+
+def listar_detalhes_periodo(
+    pool: ConnectionPool[psycopg.Connection[DictRow]],
+    filtro: FiltroConsulta,
+) -> tuple[list[CidadaoUnicoDetalhe], list[EncaminhamentoDetalhe]]:
+    """Lista os cidadãos únicos e todos os encaminhamentos solicitados em um período."""
+    params = _montar_params(filtro)
+    try:
+        with pool.connection() as conn, conn.cursor() as cur:
+            cur.execute(_SQL_DETALHES_TRANSACIONAL, params)
+            rows = cur.fetchall()
+            if not rows:
+                cur.execute(_SQL_DETALHES_ANALITICO, params)
+                rows = cur.fetchall()
+    except (psycopg.DatabaseError, PoolTimeout) as exc:
+        raise RepositoryQueryError(
+            "Erro ao consultar os detalhes de cidadãos e encaminhamentos no PostgreSQL."
+        ) from exc
+
+    contagem_por_cidadao: dict[str, int] = {}
+    unidades_por_cidadao: dict[str, list[str]] = {}
+    dados_cidadao: dict[str, dict[str, str]] = {}
+
+    for row in rows:
+        chave = str(row["chave_cidadao"])
+        contagem_por_cidadao[chave] = contagem_por_cidadao.get(chave, 0) + 1
+
+        ubs = str(row["unidade_saude"])
+        lista_ubs = unidades_por_cidadao.setdefault(chave, [])
+        if ubs not in lista_ubs:
+            lista_ubs.append(ubs)
+
+        if chave not in dados_cidadao:
+            nasc_raw = row["dt_nascimento"]
+            nasc_fmt = nasc_raw.strftime("%d/%m/%Y") if isinstance(nasc_raw, date) else "-"
+            dados_cidadao[chave] = {
+                "nome_cidadao": str(row["nome_cidadao"]),
+                "data_nascimento": nasc_fmt,
+                "cpf_mascarado": _mascarar_cpf(
+                    str(row["nu_cpf"]) if row["nu_cpf"] is not None else None
+                ),
+                "cns_mascarado": _mascarar_cns(
+                    str(row["nu_cns"]) if row["nu_cns"] is not None else None
+                ),
+            }
+
+    cidadaos_unicos: list[CidadaoUnicoDetalhe] = []
+    for chave, info in dados_cidadao.items():
+        cidadaos_unicos.append(
+            {
+                "chave_cidadao": chave,
+                "nome_cidadao": info["nome_cidadao"],
+                "data_nascimento": info["data_nascimento"],
+                "cpf_mascarado": info["cpf_mascarado"],
+                "cns_mascarado": info["cns_mascarado"],
+                "total_encaminhamentos": contagem_por_cidadao[chave],
+                "unidades_solicitantes": ", ".join(unidades_por_cidadao[chave]),
+            }
+        )
+
+    cidadaos_unicos.sort(key=lambda item: (-item["total_encaminhamentos"], item["nome_cidadao"]))
+
+    rows_ordenadas = sorted(
+        rows,
+        key=lambda r: (
+            _normalizar_data_chave(r["dt_solicitacao"]),
+            int(r["co_encaminhamento"]),
+        ),
+        reverse=True,
+    )
+
+    encaminhamentos: list[EncaminhamentoDetalhe] = []
+    for row in rows_ordenadas:
+        chave = str(row["chave_cidadao"])
+        dt_raw = row["dt_solicitacao"]
+        dt_fmt = dt_raw.strftime("%d/%m/%Y") if isinstance(dt_raw, date) else "Sem data"
+        info = dados_cidadao[chave]
+        encaminhamentos.append(
+            {
+                "co_encaminhamento": int(row["co_encaminhamento"]),
+                "data_solicitacao": dt_fmt,
+                "nome_cidadao": info["nome_cidadao"],
+                "cpf_mascarado": info["cpf_mascarado"],
+                "unidade_saude": str(row["unidade_saude"]),
+                "especialidade": str(row["especialidade"]),
+                "cid_ciap": str(row["cid_ciap"]),
+                "motivo_observacao": str(row["motivo_observacao"]),
+                "duplicado_no_periodo": contagem_por_cidadao[chave] > 1,
+            }
+        )
+
+    return cidadaos_unicos, encaminhamentos

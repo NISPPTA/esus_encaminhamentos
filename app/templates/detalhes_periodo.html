@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>e-SUS PEC — Detalhamento do Período</title>
+  <style nonce="{{ csp_nonce }}">
+    :root {
+      --bg: #f4f7f9;
+      --card: #ffffff;
+      --primary: #0f4c81;
+      --border: #dce3ea;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --danger-bg: #fef2f2;
+      --danger-text: #991b1b;
+      --warn-bg: #fffbeb;
+      --warn-text: #92400e;
+      --warn-border: #fde68a;
+    }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 2rem 1rem;
+    }
+    .container { max-width: 1180px; margin: 0 auto; }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+    h1 { margin: 0 0 0.35rem 0; color: var(--primary); font-size: 1.5rem; }
+    p.subtitle { margin: 0; color: var(--muted); font-size: 0.92rem; }
+    .top-actions { display: flex; gap: 0.65rem; flex-wrap: wrap; }
+    button, a.btn-link {
+      padding: 0.6rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.9rem;
+      border: none;
+      background: var(--primary);
+      color: #fff;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+    }
+    button.btn-secondary { background: #374151; }
+    .context-banner {
+      background: #eef5fc;
+      border: 1px solid #bfd7ef;
+      color: #0b3961;
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      margin-bottom: 1.25rem;
+      font-size: 0.92rem;
+      line-height: 1.45;
+    }
+    .lgpd-note {
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 0.7rem 1rem;
+      margin-bottom: 1.25rem;
+      font-size: 0.84rem;
+    }
+    .alert {
+      background: var(--danger-bg);
+      color: var(--danger-text);
+      border: 1px solid #fecaca;
+      padding: 0.9rem 1rem;
+      border-radius: 8px;
+      margin-bottom: 1.25rem;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.1rem;
+    }
+    .card h2 { margin: 0 0 0.35rem 0; font-size: 0.9rem; color: var(--muted); font-weight: 600; }
+    .metric { font-size: 1.8rem; font-weight: 700; color: var(--primary); margin: 0.15rem 0; }
+    .hint { font-size: 0.82rem; color: var(--muted); margin: 0; line-height: 1.4; }
+    .tabs-bar {
+      display: flex;
+      gap: 0.5rem;
+      border-bottom: 2px solid var(--border);
+      margin-bottom: 1.25rem;
+    }
+    .tab-btn {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-bottom: none;
+      border-radius: 8px 8px 0 0;
+      padding: 0.65rem 1.1rem;
+      font-size: 0.94rem;
+      font-weight: 600;
+      margin-bottom: -2px;
+    }
+    .tab-btn[aria-selected="true"] {
+      background: var(--card);
+      color: var(--primary);
+      border-color: var(--border);
+      border-bottom: 2px solid var(--card);
+    }
+    .tab-panel[hidden] { display: none; }
+    .table-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.25rem;
+      overflow-x: auto;
+    }
+    .table-card h2 { margin: 0 0 0.35rem 0; font-size: 1.05rem; color: var(--primary); }
+    table { width: 100%; border-collapse: collapse; margin-top: 0.85rem; font-size: 0.89rem; }
+    th, td { padding: 0.65rem 0.75rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { background: #f8fafc; font-weight: 600; color: var(--text); }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .badge-dup {
+      display: inline-block;
+      padding: 0.14rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      background: var(--warn-bg);
+      color: var(--warn-text);
+      border: 1px solid var(--warn-border);
+    }
+    .badge-ok {
+      display: inline-block;
+      padding: 0.14rem 0.5rem;
+      border-radius: 999px;
+      font-size: 0.76rem;
+      font-weight: 600;
+      background: #eef5fc;
+      color: #0b3961;
+    }
+    @media print {
+      @page { size: A4 landscape; margin: 10mm; }
+      body { background: #fff; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      .no-print { display: none !important; }
+      .context-banner, .card, .table-card { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Detalhamento Nominal — Cidadãos Únicos e Encaminhamentos</h1>
+        <p class="subtitle">Auditoria assistencial por período selecionado (LGPD-safe)</p>
+      </div>
+      <div class="top-actions no-print">
+        {% if detalhes %}
+          <a
+            class="btn-link"
+            href="/?especialidade={{ detalhes.especialidade_param | urlencode }}&unidade_saude={{ detalhes.unidade_param | urlencode }}&agrupamento={{ detalhes.agrupamento | urlencode }}"
+          >
+            ← Voltar ao Painel
+          </a>
+        {% else %}
+          <a class="btn-link" href="/">← Voltar ao Painel</a>
+        {% endif %}
+        <button id="btn-imprimir" class="btn-secondary" type="button">Imprimir</button>
+      </div>
+    </header>
+
+    {% if erro_usuario %}
+      <div class="alert" role="alert">{{ erro_usuario }}</div>
+    {% endif %}
+
+    {% if detalhes %}
+      <div class="context-banner">
+        <strong>Período:</strong> {{ detalhes.rotulo_periodo }}
+        (<code>{{ detalhes.data_inicio }}</code> a <code>{{ detalhes.data_fim }}</code>) •
+        <strong>Especialidade:</strong> {{ detalhes.nome_especialidade }} •
+        <strong>Unidade:</strong> {{ detalhes.nome_unidade }}
+      </div>
+
+      <div class="lgpd-note">
+        <strong>Proteção de Dados (LGPD):</strong> Documentos pessoais (CPF e CNS) são exibidos parcialmente mascarados para finalidade exclusiva de auditoria da fila de regulação.
+      </div>
+
+      <section class="grid">
+        <article class="card">
+          <h2>Encaminhamentos Solicitados no Período</h2>
+          <p class="metric">{{ detalhes.total_solicitados }}</p>
+          <p class="hint">Total de solicitações registradas entre {{ detalhes.data_inicio }} e {{ detalhes.data_fim }}</p>
+        </article>
+
+        <article class="card">
+          <h2>Cidadãos Únicos</h2>
+          <p class="metric">{{ detalhes.total_cidadaos_unicos }}</p>
+          <p class="hint">Pacientes distintos com encaminhamento no período</p>
+        </article>
+
+        <article class="card">
+          <h2>Solicitações Adicionais (Duplicidade)</h2>
+          <p class="metric">{{ detalhes.total_solicitados - detalhes.total_cidadaos_unicos }}</p>
+          <p class="hint">Pacientes com mais de uma solicitação no mesmo intervalo</p>
+        </article>
+      </section>
+
+      <nav class="tabs-bar no-print" role="tablist" aria-label="Listas detalhadas do período">
+        <button
+          id="tab-cidadaos"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="true"
+          aria-controls="panel-cidadaos"
+        >
+          Cidadãos Únicos ({{ detalhes.total_cidadaos_unicos }})
+        </button>
+        <button
+          id="tab-encaminhamentos"
+          class="tab-btn"
+          type="button"
+          role="tab"
+          aria-selected="false"
+          aria-controls="panel-encaminhamentos"
+        >
+          Encaminhamentos Solicitados ({{ detalhes.total_solicitados }})
+        </button>
+      </nav>
+
+      <!-- ABA 1: CIDADÃOS ÚNICOS -->
+      <div id="panel-cidadaos" class="tab-panel" role="tabpanel" aria-labelledby="tab-cidadaos">
+        <section class="table-card">
+          <h2>Cidadãos Únicos no Período ({{ detalhes.rotulo_periodo }})</h2>
+          <p class="hint">Ordenados por maior número de solicitações no período (reencaminhamentos no topo).</p>
+
+          {% if detalhes.cidadaos_unicos %}
+            <table>
+              <thead>
+                <tr>
+                  <th>Cidadão</th>
+                  <th>Nascimento</th>
+                  <th>CPF (Mascarado)</th>
+                  <th>CNS (Mascarado)</th>
+                  <th>Unidade(s) Solicitante(s)</th>
+                  <th class="num">Solicitações</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for c in detalhes.cidadaos_unicos %}
+                  <tr>
+                    <td><strong>{{ c.nome_cidadao }}</strong></td>
+                    <td>{{ c.data_nascimento }}</td>
+                    <td><code>{{ c.cpf_mascarado }}</code></td>
+                    <td><code>{{ c.cns_mascarado }}</code></td>
+                    <td>{{ c.unidades_solicitantes }}</td>
+                    <td class="num">
+                      {% if c.total_encaminhamentos > 1 %}
+                        <span class="badge-dup">{{ c.total_encaminhamentos }}x</span>
+                      {% else %}
+                        <span class="badge-ok">1</span>
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="hint">Nenhum cidadão encontrado para os filtros selecionados.</p>
+          {% endif %}
+        </section>
+      </div>
+
+      <!-- ABA 2: ENCAMINHAMENTOS SOLICITADOS -->
+      <div id="panel-encaminhamentos" class="tab-panel" role="tabpanel" aria-labelledby="tab-encaminhamentos" hidden>
+        <section class="table-card">
+          <h2>Todos os Encaminhamentos Solicitados ({{ detalhes.rotulo_periodo }})</h2>
+          <p class="hint">Relação cronológica individual das solicitações emitidas no período.</p>
+
+          {% if detalhes.encaminhamentos %}
+            <table>
+              <thead>
+                <tr>
+                  <th>Cód.</th>
+                  <th>Data</th>
+                  <th>Cidadão</th>
+                  <th>CPF</th>
+                  <th>Unidade Solicitante</th>
+                  <th>Especialidade</th>
+                  <th>CID-10 / CIAP-2</th>
+                  <th>Status no Período</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for e in detalhes.encaminhamentos %}
+                  <tr>
+                    <td><code>#{{ e.co_encaminhamento }}</code></td>
+                    <td>{{ e.data_solicitacao }}</td>
+                    <td><strong>{{ e.nome_cidadao }}</strong></td>
+                    <td><code>{{ e.cpf_mascarado }}</code></td>
+                    <td>{{ e.unidade_saude }}</td>
+                    <td>{{ e.especialidade }}</td>
+                    <td>{{ e.cid_ciap }}</td>
+                    <td>
+                      {% if e.duplicado_no_periodo %}
+                        <span class="badge-dup">Múltiplo</span>
+                      {% else %}
+                        <span class="badge-ok">Único</span>
+                      {% endif %}
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          {% else %}
+            <p class="hint">Nenhum encaminhamento encontrado para os filtros selecionados.</p>
+          {% endif %}
+        </section>
+      </div>
+    {% endif %}
+  </div>
+
+  <script nonce="{{ csp_nonce }}">
+    document.addEventListener("DOMContentLoaded", () => {
+      const btnImprimir = document.getElementById("btn-imprimir");
+      if (btnImprimir) {
+        btnImprimir.addEventListener("click", () => window.print());
+      }
+
+      const tabButtons = document.querySelectorAll('[role="tab"]');
+      const tabPanels = document.querySelectorAll('[role="tabpanel"]');
+
+      tabButtons.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const targetId = btn.getAttribute("aria-controls");
+          tabButtons.forEach((item) => item.setAttribute("aria-selected", "false"));
+          tabPanels.forEach((panel) => {
+            panel.hidden = panel.id !== targetId;
+          });
+          btn.setAttribute("aria-selected", "true");
+        });
+      });
+    });
+  </script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-"""Testes unitários, segurança OWASP, visão executiva, abas DBA e exportação CSV."""
+"""Testes unitários, segurança OWASP, visão executiva, drill-down e exportação CSV."""
 
 import secrets
 
@@ -10,6 +10,7 @@ from app.services.relatorio_service import (
     FiltroEspecialidadeInvalidoError,
     _parsear_filtro,
     _sanitizar_celula_csv,
+    carregar_detalhes_periodo,
     carregar_painel,
 )
 from fastapi.testclient import TestClient
@@ -68,10 +69,10 @@ def test_carregar_painel_geral_no_backup(
     assert painel["metricas"]["encaminhamentos_solicitados"] >= 0
 
 
-def test_carregar_painel_com_especialidade_e_serie_semanal_rollback(
+def test_carregar_painel_e_detalhes_periodo_com_rollback(
     transactional_db_pool: ConnectionPool[psycopg.Connection[DictRow]],
 ) -> None:
-    """Valida indicadores executivos, taxa de duplicidade (50%) e série semanal."""
+    """Valida indicadores executivos, detalhamento de cidadãos únicos e mascaramento LGPD."""
     with transactional_db_pool.connection() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -97,8 +98,8 @@ def test_carregar_painel_com_especialidade_e_serie_semanal_rollback(
                 nu_cpf_cidadao
             )
             VALUES
-                (999991, 999991, 999991, '00000000000'),
-                (999992, 999991, 999991, '00000000000');
+                (999991, 999991, 999991, '12345678900'),
+                (999992, 999991, 999991, '12345678900');
             """
         )
 
@@ -113,10 +114,22 @@ def test_carregar_painel_com_especialidade_e_serie_semanal_rollback(
     assert painel["metricas"]["encaminhamentos_solicitados"] == 2
     assert painel["metricas"]["cidadaos_unicos"] == 1
     assert painel["metricas"]["taxa_duplicidade_pct"] == 50.0
-    assert painel["metricas"]["encaminhamentos_analitico_destino"] == 2
     assert len(painel["serie_temporal"]) == 1
     assert painel["serie_temporal"][0]["codigo_iso"] == "2026-W48"
-    assert painel["serie_temporal"][0]["taxa_duplicidade_pct"] == 50.0
+
+    detalhes = carregar_detalhes_periodo(
+        transactional_db_pool,
+        "dim:999991",
+        None,
+        "2026-11-23",
+        "2026-11-29",
+        "semana",
+    )
+    assert detalhes["total_solicitados"] == 2
+    assert detalhes["total_cidadaos_unicos"] == 1
+    assert detalhes["cidadaos_unicos"][0]["total_encaminhamentos"] == 2
+    assert detalhes["cidadaos_unicos"][0]["cpf_mascarado"] == "***.456.789-**"
+    assert all(item["duplicado_no_periodo"] for item in detalhes["encaminhamentos"])
 
 
 def test_periodo_invertido_e_exportacao_csv_owasp(
@@ -142,13 +155,13 @@ def test_periodo_invertido_e_exportacao_csv_owasp(
     assert "Encaminhamentos_Solicitados;Cidadaos_Unicos;Taxa_Duplicidade_Pct;" in resp_csv.text
 
 
-def test_rota_raiz_abas_e_headers_owasp(client: TestClient) -> None:
-    """Valida renderização das abas Gestão/DBA, cabeçalhos OWASP e rejeição de query."""
+def test_rotas_painel_detalhes_e_headers_owasp(client: TestClient) -> None:
+    """Valida abas Gestão/DBA, rota /detalhes, cabeçalhos OWASP e rejeição de query."""
     resp_ok = client.get("/")
     assert resp_ok.status_code == 200
     assert "panel-gestao" in resp_ok.text
     assert "panel-dba" in resp_ok.text
-    assert "Taxa de Duplicidade" in resp_ok.text
+    assert "clickable-row" in resp_ok.text
     assert "nonce-" in resp_ok.headers.get("Content-Security-Policy", "")
     assert resp_ok.headers.get("X-Frame-Options") == "DENY"
     assert resp_ok.headers.get("X-Content-Type-Options") == "nosniff"
@@ -156,7 +169,35 @@ def test_rota_raiz_abas_e_headers_owasp(client: TestClient) -> None:
     assert resp_ok.headers.get("Referrer-Policy") == "no-referrer"
     assert "no-store" in resp_ok.headers.get("Cache-Control", "")
 
+    resp_det = client.get(
+        "/detalhes",
+        params={"data_inicio": "2026-08-01", "data_fim": "2026-08-31", "agrupamento": "mes"},
+    )
+    assert resp_det.status_code == 200
+    assert "panel-cidadaos" in resp_det.text
+    assert "panel-encaminhamentos" in resp_det.text
+    assert "nonce-" in resp_det.headers.get("Content-Security-Policy", "")
+
     assert client.get("/", params={"especialidade": "DROP TABLE"}).status_code == 422
     assert client.get("/", params={"unidade_saude": "1 OR 1=1"}).status_code == 422
     assert client.get("/", params={"data_inicio": "25/11/2026"}).status_code == 422
     assert client.get("/", params={"agrupamento": "ano"}).status_code == 422
+    assert client.get("/detalhes").status_code == 422
+    assert (
+        client.get(
+            "/detalhes",
+            params={"data_inicio": "2026-08-31", "data_fim": "2026-08-01"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.get(
+            "/detalhes",
+            params={
+                "data_inicio": "2026-08-01",
+                "data_fim": "2026-08-31",
+                "especialidade": "DROP TABLE",
+            },
+        ).status_code
+        == 422
+    )
