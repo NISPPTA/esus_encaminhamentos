@@ -21,6 +21,7 @@ dependencies = [
 dev = [
     "ruff>=0.8.0",
     "pytest>=8.3.0",
+    "httpx>=0.28.0",
 ]
 
 [tool.hatch.build.targets.wheel]
@@ -29,7 +30,7 @@ packages = ["app"]
 [tool.ruff]
 target-version = "py313"
 line-length = 100
-src = ["app"]
+src = ["app", "tests"]
 
 [tool.ruff.lint]
 select = [
@@ -54,6 +55,9 @@ select = [
 ignore = [
     "TRY003", # permite mensagens descritivas diretas em exceções customizadas
 ]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]
 
 [tool.ruff.format]
 quote-style = "double"

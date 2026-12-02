@@ -21,7 +21,12 @@ class Settings(BaseSettings):
         frozen=True,
     )
 
-    database_url: PostgresDsn = Field(alias="DATABASE_URL")
+    database_url: PostgresDsn = Field(alias="DATABASE_URL", repr=False)
+    test_database_url: PostgresDsn | None = Field(
+        default=None,
+        alias="TEST_DATABASE_URL",
+        repr=False,
+    )
     db_pool_min_size: int = Field(default=2, ge=1, le=50, alias="DB_POOL_MIN_SIZE")
     db_pool_max_size: int = Field(default=10, ge=1, le=100, alias="DB_POOL_MAX_SIZE")
     db_pool_timeout: float = Field(default=10.0, gt=0.0, alias="DB_POOL_TIMEOUT")
@@ -29,6 +34,11 @@ class Settings(BaseSettings):
         default="development",
         alias="APP_ENV",
     )
+
+    @property
+    def effective_test_database_url(self) -> PostgresDsn:
+        """Retorna TEST_DATABASE_URL se configurada, ou DATABASE_URL como fallback."""
+        return self.test_database_url or self.database_url
 
     @model_validator(mode="after")
     def validar_limites_pool(self) -> Self:

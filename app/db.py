@@ -12,19 +12,29 @@ from app.config import Settings
 
 logger = logging.getLogger(__name__)
 
+_PG_READONLY_OPTIONS = "-c default_transaction_read_only=on -c statement_timeout=15000"
+
 
 class DatabaseUnavailableError(RuntimeError):
     """Erro específico para indisponibilidade ou falha operacional no PostgreSQL."""
 
 
-def create_pool(settings: Settings) -> ConnectionPool[psycopg.Connection[DictRow]]:
-    """Cria o pool de conexões configurado com dict_row sem abri-lo imediatamente."""
+def create_pool(
+    settings: Settings,
+    *,
+    conninfo: str | None = None,
+) -> ConnectionPool[psycopg.Connection[DictRow]]:
+    """Cria pool somente leitura configurado com dict_row sem abri-lo imediatamente."""
     return ConnectionPool(
-        conninfo=str(settings.database_url),
+        conninfo=conninfo or str(settings.database_url),
         min_size=settings.db_pool_min_size,
         max_size=settings.db_pool_max_size,
         timeout=settings.db_pool_timeout,
-        kwargs={"row_factory": dict_row, "autocommit": True},
+        kwargs={
+            "row_factory": dict_row,
+            "autocommit": True,
+            "options": _PG_READONLY_OPTIONS,
+        },
         open=False,
     )
 
