@@ -22,7 +22,7 @@
       margin: 0;
       padding: 2rem 1rem;
     }
-    .container { max-width: 1140px; margin: 0 auto; }
+    .container { max-width: 1180px; margin: 0 auto; }
     header { margin-bottom: 1.25rem; }
     h1 { margin: 0 0 0.35rem 0; color: var(--primary); font-size: 1.55rem; }
     p.subtitle { margin: 0; color: var(--muted); font-size: 0.92rem; }
@@ -113,7 +113,7 @@
     }
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
       gap: 1rem;
       margin-bottom: 1.25rem;
     }
@@ -123,9 +123,26 @@
       border-radius: 10px;
       padding: 1.15rem;
     }
+    .card-clickable {
+      cursor: pointer;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .card-clickable:hover {
+      border-color: var(--primary);
+      box-shadow: 0 2px 10px rgba(15, 76, 129, 0.08);
+    }
     .card h2 { margin: 0 0 0.4rem 0; font-size: 0.92rem; color: var(--muted); font-weight: 600; }
-    .metric { font-size: 1.9rem; font-weight: 700; color: var(--primary); margin: 0.2rem 0; }
+    .metric { font-size: 1.85rem; font-weight: 700; color: var(--primary); margin: 0.2rem 0; }
     .hint { font-size: 0.82rem; color: var(--muted); margin: 0; line-height: 1.45; }
+    .card-audit-link {
+      display: inline-block;
+      margin-top: 0.5rem;
+      font-size: 0.82rem;
+      font-weight: 700;
+      color: var(--primary);
+      text-decoration: none;
+    }
+    .card-audit-link:hover { text-decoration: underline; }
     .badge-iso {
       display: inline-block;
       margin-left: 0.4rem;
@@ -169,7 +186,7 @@
     <header>
       <h1>Painel de Encaminhamentos e Atendimentos — e-SUS PEC</h1>
       <p class="subtitle">
-        Indicadores gerenciais e auditoria multidimensional (Especialidade, UBS, Período e Série Temporal)
+        Indicadores gerenciais, resolutividade da APS e auditoria multidimensional
       </p>
     </header>
 
@@ -181,6 +198,8 @@
       {% set m = painel.metricas %}
       {% set sel = painel.selecionada %}
       {% set ubs = painel.unidade_selecionada %}
+      {% set adicionais_global = m.encaminhamentos_solicitados - m.cidadaos_unicos %}
+      {% set url_auditoria_dup = "/detalhes?especialidade=" ~ ((sel.chave_filtro if sel else '') | urlencode) ~ "&unidade_saude=" ~ ((ubs.co_unidade_saude | string if ubs else '') | urlencode) ~ "&data_inicio=" ~ (painel.data_inicio | urlencode) ~ "&data_fim=" ~ (painel.data_fim | urlencode) ~ "&agrupamento=" ~ (painel.agrupamento | urlencode) ~ "&somente_duplicados=1" %}
 
       <form id="form-filtro" class="filter-box" method="get" action="/">
         <div class="field field-wide">
@@ -303,12 +322,30 @@
             <p class="hint">Pacientes distintos com ao menos um encaminhamento</p>
           </article>
 
-          <article class="card">
+          <article
+            id="card-duplicidade"
+            class="card {% if adicionais_global > 0 %}card-clickable{% endif %}"
+            {% if adicionais_global > 0 %}data-href="{{ url_auditoria_dup }}"{% endif %}
+          >
             <h2>Taxa de Duplicidade</h2>
             <p class="metric">{{ "%.1f"|format(m.taxa_duplicidade_pct) }}%</p>
             <p class="hint">
-              {{ m.encaminhamentos_solicitados - m.cidadaos_unicos }}
+              {{ adicionais_global }}
               solicitação(ões) adicional(is) para o mesmo cidadão
+            </p>
+            {% if adicionais_global > 0 %}
+              <a class="card-audit-link no-print" href="{{ url_auditoria_dup }}">
+                Auditar os {{ adicionais_global }} reencaminhamento(s) →
+              </a>
+            {% endif %}
+          </article>
+
+          <article class="card">
+            <h2>Taxa de Encaminhamento (APS)</h2>
+            <p class="metric">{{ "%.2f"|format(m.taxa_encaminhamento_pct) }}%</p>
+            <p class="hint">
+              {{ m.encaminhamentos_solicitados }} encam. em
+              <strong>{{ m.total_atendimentos_aps }}</strong> atendimentos realizados
             </p>
           </article>
         </section>
@@ -319,7 +356,7 @@
             — {{ m.nome_especialidade_alvo }}
           </h2>
           <p class="hint">
-            Clique em qualquer linha para abrir a relação de cidadãos únicos e encaminhamentos solicitados naquele período.
+            Clique em qualquer linha para abrir a relação nominal de cidadãos únicos e encaminhamentos solicitados naquele período.
           </p>
 
           {% if painel.serie_temporal %}
@@ -327,9 +364,11 @@
               <thead>
                 <tr>
                   <th>Período</th>
-                  <th class="num">Encaminhamentos Solicitados</th>
+                  <th class="num">Encaminhamentos</th>
                   <th class="num">Cidadãos Únicos</th>
-                  <th class="num">Taxa de Duplicidade</th>
+                  <th class="num">Taxa Duplicidade</th>
+                  <th class="num">Atendimentos APS</th>
+                  <th class="num">Taxa Encaminhamento</th>
                 </tr>
               </thead>
               <tbody>
@@ -345,6 +384,8 @@
                     <td class="num">{{ row.encaminhamentos_solicitados }}</td>
                     <td class="num">{{ row.cidadaos_unicos }}</td>
                     <td class="num">{{ "%.1f"|format(row.taxa_duplicidade_pct) }}%</td>
+                    <td class="num">{{ row.total_atendimentos_aps }}</td>
+                    <td class="num">{{ "%.2f"|format(row.taxa_encaminhamento_pct) }}%</td>
                   </tr>
                 {% endfor %}
               </tbody>
@@ -479,12 +520,12 @@
         });
       });
 
-      document.querySelectorAll("tr.clickable-row[data-href]").forEach((row) => {
-        row.addEventListener("click", (event) => {
+      document.querySelectorAll("[data-href]").forEach((elemento) => {
+        elemento.addEventListener("click", (event) => {
           if (event.target instanceof Element && event.target.closest("a")) {
             return;
           }
-          const destino = row.getAttribute("data-href");
+          const destino = elemento.getAttribute("data-href");
           if (destino) {
             window.location.assign(destino);
           }

@@ -51,6 +51,7 @@
       align-items: center;
     }
     button.btn-secondary { background: #374151; }
+    a.btn-filter-dup { background: #b45309; }
     .context-banner {
       background: #eef5fc;
       border: 1px solid #bfd7ef;
@@ -60,6 +61,20 @@
       margin-bottom: 1.25rem;
       font-size: 0.92rem;
       line-height: 1.45;
+    }
+    .dup-banner {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: var(--warn-text);
+      border-radius: 8px;
+      padding: 0.85rem 1rem;
+      margin-bottom: 1.25rem;
+      font-size: 0.9rem;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
     }
     .lgpd-note {
       background: #f8fafc;
@@ -152,7 +167,7 @@
       @page { size: A4 landscape; margin: 10mm; }
       body { background: #fff; padding: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
       .no-print { display: none !important; }
-      .context-banner, .card, .table-card { break-inside: avoid; }
+      .context-banner, .dup-banner, .card, .table-card { break-inside: avoid; }
     }
   </style>
 </head>
@@ -160,14 +175,30 @@
   <div class="container">
     <header>
       <div>
-        <h1>Detalhamento Nominal — Cidadãos Únicos e Encaminhamentos</h1>
-        <p class="subtitle">Auditoria assistencial por período selecionado (LGPD-safe)</p>
+        <h1>
+          {% if detalhes and detalhes.somente_duplicados %}
+            Auditoria de Reencaminhamentos — Cidadãos com Múltiplas Solicitações (2x+)
+          {% else %}
+            Detalhamento Nominal — Cidadãos Únicos e Encaminhamentos
+          {% endif %}
+        </h1>
+        <p class="subtitle">Auditoria assistencial da fila de regulação (LGPD-safe)</p>
       </div>
       <div class="top-actions no-print">
         {% if detalhes %}
+          {% set base_det = "/detalhes?especialidade=" ~ (detalhes.especialidade_param | urlencode) ~ "&unidade_saude=" ~ (detalhes.unidade_param | urlencode) ~ "&data_inicio=" ~ (detalhes.data_inicio | urlencode) ~ "&data_fim=" ~ (detalhes.data_fim | urlencode) ~ "&agrupamento=" ~ (detalhes.agrupamento | urlencode) %}
+          {% if detalhes.somente_duplicados %}
+            <a class="btn-link btn-filter-dup" href="{{ base_det }}&somente_duplicados=0">
+              Mostrar Todos do Escopo
+            </a>
+          {% else %}
+            <a class="btn-link btn-filter-dup" href="{{ base_det }}&somente_duplicados=1">
+              Isolar Apenas Duplicados (2x+)
+            </a>
+          {% endif %}
           <a
             class="btn-link"
-            href="/?especialidade={{ detalhes.especialidade_param | urlencode }}&unidade_saude={{ detalhes.unidade_param | urlencode }}&agrupamento={{ detalhes.agrupamento | urlencode }}"
+            href="/?especialidade={{ detalhes.especialidade_param | urlencode }}&unidade_saude={{ detalhes.unidade_param | urlencode }}&data_inicio={{ detalhes.data_inicio | urlencode }}&data_fim={{ detalhes.data_fim | urlencode }}&agrupamento={{ detalhes.agrupamento | urlencode }}"
           >
             ← Voltar ao Painel
           </a>
@@ -185,10 +216,23 @@
     {% if detalhes %}
       <div class="context-banner">
         <strong>Período:</strong> {{ detalhes.rotulo_periodo }}
-        (<code>{{ detalhes.data_inicio }}</code> a <code>{{ detalhes.data_fim }}</code>) •
-        <strong>Especialidade:</strong> {{ detalhes.nome_especialidade }} •
-        <strong>Unidade:</strong> {{ detalhes.nome_unidade }}
+        {% if detalhes.data_inicio or detalhes.data_fim %}
+          (<code>{{ detalhes.data_inicio or 'Início' }}</code> a <code>{{ detalhes.data_fim or 'Hoje' }}</code>)
+        {% endif %}
+        • <strong>Especialidade:</strong> {{ detalhes.nome_especialidade }}
+        • <strong>Unidade:</strong> {{ detalhes.nome_unidade }}
       </div>
+
+      {% if detalhes.somente_duplicados %}
+        <div class="dup-banner">
+          <span>
+            <strong>Modo Auditoria de Duplicidade Ativo:</strong> Exibindo apenas os
+            <strong>{{ detalhes.total_cidadaos_unicos }}</strong> cidadão(s) com 2 ou mais solicitações
+            no escopo (totalizando <strong>{{ detalhes.total_reencaminhamentos_exibidos }}</strong>
+            solicitação(ões) adicional(is) entre mesmo mês ou meses distintos).
+          </span>
+        </div>
+      {% endif %}
 
       <div class="lgpd-note">
         <strong>Proteção de Dados (LGPD):</strong> Documentos pessoais (CPF e CNS) são exibidos parcialmente mascarados para finalidade exclusiva de auditoria da fila de regulação.
@@ -196,21 +240,33 @@
 
       <section class="grid">
         <article class="card">
-          <h2>Encaminhamentos Solicitados no Período</h2>
+          <h2>Encaminhamentos Listados</h2>
           <p class="metric">{{ detalhes.total_solicitados }}</p>
-          <p class="hint">Total de solicitações registradas entre {{ detalhes.data_inicio }} e {{ detalhes.data_fim }}</p>
+          <p class="hint">
+            {% if detalhes.somente_duplicados %}
+              Solicitações pertencentes a cidadãos com reencaminhamento
+            {% else %}
+              Total de solicitações registradas no escopo
+            {% endif %}
+          </p>
         </article>
 
         <article class="card">
           <h2>Cidadãos Únicos</h2>
           <p class="metric">{{ detalhes.total_cidadaos_unicos }}</p>
-          <p class="hint">Pacientes distintos com encaminhamento no período</p>
+          <p class="hint">
+            {% if detalhes.somente_duplicados %}
+              Pacientes distintos com 2 ou mais solicitações
+            {% else %}
+              Pacientes distintos com encaminhamento no escopo
+            {% endif %}
+          </p>
         </article>
 
         <article class="card">
           <h2>Solicitações Adicionais (Duplicidade)</h2>
-          <p class="metric">{{ detalhes.total_solicitados - detalhes.total_cidadaos_unicos }}</p>
-          <p class="hint">Pacientes com mais de uma solicitação no mesmo intervalo</p>
+          <p class="metric">{{ detalhes.total_reencaminhamentos_exibidos }}</p>
+          <p class="hint">Solicitações excedentes além da primeira guia de cada cidadão</p>
         </article>
       </section>
 
@@ -240,8 +296,8 @@
       <!-- ABA 1: CIDADÃOS ÚNICOS -->
       <div id="panel-cidadaos" class="tab-panel" role="tabpanel" aria-labelledby="tab-cidadaos">
         <section class="table-card">
-          <h2>Cidadãos Únicos no Período ({{ detalhes.rotulo_periodo }})</h2>
-          <p class="hint">Ordenados por maior número de solicitações no período (reencaminhamentos no topo).</p>
+          <h2>Cidadãos Únicos — {{ detalhes.rotulo_periodo }}</h2>
+          <p class="hint">Ordenados por maior número de solicitações no escopo (reencaminhamentos no topo).</p>
 
           {% if detalhes.cidadaos_unicos %}
             <table>
@@ -283,8 +339,8 @@
       <!-- ABA 2: ENCAMINHAMENTOS SOLICITADOS -->
       <div id="panel-encaminhamentos" class="tab-panel" role="tabpanel" aria-labelledby="tab-encaminhamentos" hidden>
         <section class="table-card">
-          <h2>Todos os Encaminhamentos Solicitados ({{ detalhes.rotulo_periodo }})</h2>
-          <p class="hint">Relação cronológica individual das solicitações emitidas no período.</p>
+          <h2>Encaminhamentos Solicitados — {{ detalhes.rotulo_periodo }}</h2>
+          <p class="hint">Relação cronológica individual das solicitações emitidas no escopo.</p>
 
           {% if detalhes.encaminhamentos %}
             <table>
@@ -297,7 +353,7 @@
                   <th>Unidade Solicitante</th>
                   <th>Especialidade</th>
                   <th>CID-10 / CIAP-2</th>
-                  <th>Status no Período</th>
+                  <th>Status no Escopo</th>
                 </tr>
               </thead>
               <tbody>

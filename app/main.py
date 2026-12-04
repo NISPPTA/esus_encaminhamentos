@@ -30,8 +30,8 @@ templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 _FILTRO_ESP_REGEX = r"^$|^(sisreg|dim|esus_reg):[1-9]\d{0,9}$"
 _FILTRO_INT_REGEX = r"^$|^[1-9]\d{0,9}$"
 _FILTRO_DATA_REGEX = r"^$|^\d{4}-\d{2}-\d{2}$"
-_DATA_OBRIGATORIA_REGEX = r"^\d{4}-\d{2}-\d{2}$"
 _AGRUPAMENTO_REGEX = r"^(semana|mes)$"
+_BOOL_FLAG_REGEX = r"^(0|1)$"
 
 
 @asynccontextmanager
@@ -59,7 +59,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     application = FastAPI(
         title="e-SUS PEC — Painel de Encaminhamentos e Atendimentos",
-        version="0.5.0",
+        version="0.6.0",
         lifespan=lifespan,
         docs_url=None if is_prod else "/docs",
         redoc_url=None if is_prod else "/redoc",
@@ -185,13 +185,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         pool: Annotated[ConnectionPool[Connection[DictRow]], Depends(get_db_pool)],
         data_inicio: Annotated[
-            str,
-            Query(min_length=10, max_length=10, pattern=_DATA_OBRIGATORIA_REGEX),
-        ],
+            str | None,
+            Query(max_length=10, pattern=_FILTRO_DATA_REGEX),
+        ] = None,
         data_fim: Annotated[
-            str,
-            Query(min_length=10, max_length=10, pattern=_DATA_OBRIGATORIA_REGEX),
-        ],
+            str | None,
+            Query(max_length=10, pattern=_FILTRO_DATA_REGEX),
+        ] = None,
         especialidade: Annotated[
             str | None,
             Query(max_length=32, pattern=_FILTRO_ESP_REGEX),
@@ -204,8 +204,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             str,
             Query(max_length=10, pattern=_AGRUPAMENTO_REGEX),
         ] = "semana",
+        somente_duplicados: Annotated[
+            str,
+            Query(max_length=1, pattern=_BOOL_FLAG_REGEX),
+        ] = "0",
     ) -> HTMLResponse:
-        """Renderiza os cidadãos únicos e encaminhamentos solicitados em um período."""
+        """Renderiza cidadãos únicos e encaminhamentos (com filtro de duplicados)."""
         csp_nonce: str = request.state.csp_nonce
 
         try:
@@ -216,6 +220,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 data_inicio,
                 data_fim,
                 agrupamento,
+                somente_duplicados,
             )
         except FiltroEspecialidadeInvalidoError as exc:
             return templates.TemplateResponse(

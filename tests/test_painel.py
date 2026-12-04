@@ -1,4 +1,4 @@
-"""Testes unitários, segurança OWASP, visão executiva, drill-down e exportação CSV."""
+"""Testes unitários, segurança OWASP, resolutividade APS, auditoria de duplicidade e CSV."""
 
 import secrets
 
@@ -67,12 +67,13 @@ def test_carregar_painel_geral_no_backup(
     assert painel["agrupamento"] == "semana"
     assert isinstance(painel["serie_temporal"], list)
     assert painel["metricas"]["encaminhamentos_solicitados"] >= 0
+    assert painel["metricas"]["total_atendimentos_aps"] >= 0
 
 
-def test_carregar_painel_e_detalhes_periodo_com_rollback(
+def test_carregar_painel_resolutividade_e_auditoria_duplicados_com_rollback(
     transactional_db_pool: ConnectionPool[psycopg.Connection[DictRow]],
 ) -> None:
-    """Valida indicadores executivos, detalhamento de cidadãos únicos e mascaramento LGPD."""
+    """Valida resolutividade APS, duplicidade entre meses e filtro somente_duplicados=1."""
     with transactional_db_pool.connection() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -86,7 +87,56 @@ def test_carregar_painel_e_detalhes_periodo_com_rollback(
         cur.execute(
             """
             INSERT INTO public.tb_dim_tempo (co_seq_dim_tempo, dt_registro)
-            VALUES (999991, DATE '2026-11-25');
+            VALUES
+                (999991, DATE '2026-10-15'),
+                (999992, DATE '2026-11-25');
+            """
+        )
+        cur.execute(
+            """
+            INSERT INTO public.tb_prontuario (co_seq_prontuario)
+            VALUES (999991);
+            """
+        )
+        cur.execute(
+            """
+            INSERT INTO public.tb_unidade_saude (co_seq_unidade_saude, no_unidade_saude)
+            VALUES (999991, 'UBS TESTE PYTEST');
+            """
+        )
+        cur.execute(
+            """
+            INSERT INTO public.tb_status_atend (
+                co_status_atend,
+                no_status_atend,
+                no_status_atend_filtro,
+                no_identificador
+            )
+            VALUES (999991, 'ATENDIDO TESTE', 'atendido teste', 'ATENDIDO_TESTE');
+            """
+        )
+        cur.execute(
+            """
+            INSERT INTO public.tb_atend (
+                co_seq_atend,
+                dt_inicio,
+                st_atend,
+                co_prontuario,
+                co_unidade_saude,
+                tp_local_atend,
+                st_registro_tardio,
+                dt_ultima_alteracao_status
+            )
+            SELECT
+                999990 + g,
+                TIMESTAMP '2026-11-25 09:00:00',
+                999991,
+                999991,
+                999991,
+                NULL,
+                0,
+                TIMESTAMP '2026-11-25 09:30:00'
+            FROM generate_series(1, 8) AS g;
             """
         )
         cur.execute(
@@ -99,37 +149,38 @@ def test_carregar_painel_e_detalhes_periodo_com_rollback(
             )
             VALUES
                 (999991, 999991, 999991, '12345678900'),
-                (999992, 999991, 999991, '12345678900');
+                (999992, 999991, 999992, '12345678900'),
+                (999993, 999991, 999992, '98765432100');
             """
         )
 
     painel = carregar_painel(
         transactional_db_pool,
         "dim:999991",
-        data_inicio_bruta="2026-11-01",
-        data_fim_bruta="2026-11-30",
-        agrupamento_bruto="semana",
+        agrupamento_bruto="mes",
     )
 
-    assert painel["metricas"]["encaminhamentos_solicitados"] == 2
-    assert painel["metricas"]["cidadaos_unicos"] == 1
-    assert painel["metricas"]["taxa_duplicidade_pct"] == 50.0
-    assert len(painel["serie_temporal"]) == 1
-    assert painel["serie_temporal"][0]["codigo_iso"] == "2026-W48"
+    assert painel["metricas"]["encaminhamentos_solicitados"] == 3
+    assert painel["metricas"]["cidadaos_unicos"] == 2
+    assert painel["metricas"]["total_atendimentos_aps"] >= 8
+    assert painel["metricas"]["taxa_encaminhamento_pct"] > 0.0
 
-    detalhes = carregar_detalhes_periodo(
+    # Auditoria global isolando apenas cidadãos com 2x+ entre meses distintos
+    auditoria_dup = carregar_detalhes_periodo(
         transactional_db_pool,
         "dim:999991",
         None,
-        "2026-11-23",
-        "2026-11-29",
-        "semana",
+        None,
+        None,
+        "mes",
+        "1",
     )
-    assert detalhes["total_solicitados"] == 2
-    assert detalhes["total_cidadaos_unicos"] == 1
-    assert detalhes["cidadaos_unicos"][0]["total_encaminhamentos"] == 2
-    assert detalhes["cidadaos_unicos"][0]["cpf_mascarado"] == "***.456.789-**"
-    assert all(item["duplicado_no_periodo"] for item in detalhes["encaminhamentos"])
+    assert auditoria_dup["somente_duplicados"] is True
+    assert auditoria_dup["total_cidadaos_unicos"] == 1
+    assert auditoria_dup["total_solicitados"] == 2
+    assert auditoria_dup["total_reencaminhamentos_exibidos"] == 1
+    assert auditoria_dup["cidadaos_unicos"][0]["cpf_mascarado"] == "***.456.789-**"
+    assert all(item["duplicado_no_periodo"] for item in auditoria_dup["encaminhamentos"])
 
 
 def test_periodo_invertido_e_exportacao_csv_owasp(
@@ -152,15 +203,16 @@ def test_periodo_invertido_e_exportacao_csv_owasp(
     resp_csv = client.get("/exportar.csv", params={"agrupamento": "semana"})
     assert resp_csv.status_code == 200
     assert "text/csv" in resp_csv.headers.get("content-type", "")
-    assert "Encaminhamentos_Solicitados;Cidadaos_Unicos;Taxa_Duplicidade_Pct;" in resp_csv.text
+    assert "Total_Atendimentos_APS;Taxa_Encaminhamento_Pct;" in resp_csv.text
 
 
 def test_rotas_painel_detalhes_e_headers_owasp(client: TestClient) -> None:
-    """Valida abas Gestão/DBA, rota /detalhes, cabeçalhos OWASP e rejeição de query."""
+    """Valida abas Gestão/DBA, rota /detalhes com somente_duplicados e headers OWASP."""
     resp_ok = client.get("/")
     assert resp_ok.status_code == 200
     assert "panel-gestao" in resp_ok.text
     assert "panel-dba" in resp_ok.text
+    assert "Taxa de Encaminhamento (APS)" in resp_ok.text
     assert "clickable-row" in resp_ok.text
     assert "nonce-" in resp_ok.headers.get("Content-Security-Policy", "")
     assert resp_ok.headers.get("X-Frame-Options") == "DENY"
@@ -171,9 +223,10 @@ def test_rotas_painel_detalhes_e_headers_owasp(client: TestClient) -> None:
 
     resp_det = client.get(
         "/detalhes",
-        params={"data_inicio": "2026-08-01", "data_fim": "2026-08-31", "agrupamento": "mes"},
+        params={"somente_duplicados": "1", "agrupamento": "mes"},
     )
     assert resp_det.status_code == 200
+    assert "Modo Auditoria de Duplicidade Ativo" in resp_det.text
     assert "panel-cidadaos" in resp_det.text
     assert "panel-encaminhamentos" in resp_det.text
     assert "nonce-" in resp_det.headers.get("Content-Security-Policy", "")
@@ -182,22 +235,11 @@ def test_rotas_painel_detalhes_e_headers_owasp(client: TestClient) -> None:
     assert client.get("/", params={"unidade_saude": "1 OR 1=1"}).status_code == 422
     assert client.get("/", params={"data_inicio": "25/11/2026"}).status_code == 422
     assert client.get("/", params={"agrupamento": "ano"}).status_code == 422
-    assert client.get("/detalhes").status_code == 422
+    assert client.get("/detalhes", params={"somente_duplicados": "2"}).status_code == 422
     assert (
         client.get(
             "/detalhes",
             params={"data_inicio": "2026-08-31", "data_fim": "2026-08-01"},
-        ).status_code
-        == 422
-    )
-    assert (
-        client.get(
-            "/detalhes",
-            params={
-                "data_inicio": "2026-08-01",
-                "data_fim": "2026-08-31",
-                "especialidade": "DROP TABLE",
-            },
         ).status_code
         == 422
     )

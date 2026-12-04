@@ -57,8 +57,10 @@ class DetalhesPeriodoDTO(TypedDict):
     agrupamento: GranularidadeTempo
     especialidade_param: str
     unidade_param: str
+    somente_duplicados: bool
     total_solicitados: int
     total_cidadaos_unicos: int
+    total_reencaminhamentos_exibidos: int
     cidadaos_unicos: list[CidadaoUnicoDetalhe]
     encaminhamentos: list[EncaminhamentoDetalhe]
 
@@ -124,6 +126,15 @@ def _normalizar_agrupamento(valor: str | None) -> GranularidadeTempo:
         )
     agrupamento: GranularidadeTempo = limpo
     return agrupamento
+
+
+def _normalizar_somente_duplicados(valor: str | None) -> bool:
+    limpo = (valor or "0").strip()
+    if limpo not in ("0", "1"):
+        raise FiltroEspecialidadeInvalidoError(
+            "Parâmetro 'somente_duplicados' inválido. Use '0' ou '1'."
+        )
+    return limpo == "1"
 
 
 def carregar_painel(
@@ -197,11 +208,12 @@ def carregar_detalhes_periodo(
     pool: ConnectionPool[psycopg.Connection[DictRow]],
     filtro_bruto: str | None,
     unidade_bruta: str | None,
-    data_inicio_bruta: str,
-    data_fim_bruta: str,
+    data_inicio_bruta: str | None = None,
+    data_fim_bruta: str | None = None,
     agrupamento_bruto: str | None = "semana",
+    somente_duplicados_bruto: str | None = "0",
 ) -> DetalhesPeriodoDTO:
-    """Valida parâmetros do período clicado e retorna cidadãos únicos e encaminhamentos."""
+    """Valida parâmetros e retorna cidadãos únicos e encaminhamentos (com filtro de duplicados)."""
     opcoes = listar_opcoes_dropdown(pool)
     unidades = listar_unidades_saude(pool)
 
@@ -234,19 +246,24 @@ def carregar_detalhes_periodo(
 
     dt_inicio = _parsear_data(data_inicio_bruta, "Data Início")
     dt_fim = _parsear_data(data_fim_bruta, "Data Fim")
-    if dt_inicio is None or dt_fim is None:
-        raise FiltroEspecialidadeInvalidoError(
-            "Os parâmetros 'data_inicio' e 'data_fim' são obrigatórios para o detalhamento."
-        )
-    if dt_inicio > dt_fim:
+    if dt_inicio is not None and dt_fim is not None and dt_inicio > dt_fim:
         raise FiltroEspecialidadeInvalidoError("A Data Início não pode ser posterior à Data Fim.")
 
     agrupamento = _normalizar_agrupamento(agrupamento_bruto)
-    rotulo_periodo = (
-        dt_inicio.strftime("%m/%Y")
-        if agrupamento == "mes"
-        else f"{dt_inicio.strftime('%d/%m/%Y')} a {dt_fim.strftime('%d/%m/%Y')}"
-    )
+    somente_duplicados = _normalizar_somente_duplicados(somente_duplicados_bruto)
+
+    if dt_inicio is not None and dt_fim is not None:
+        rotulo_periodo = (
+            dt_inicio.strftime("%m/%Y")
+            if agrupamento == "mes" and dt_inicio.day == 1 and dt_inicio.month == dt_fim.month
+            else f"{dt_inicio.strftime('%d/%m/%Y')} a {dt_fim.strftime('%d/%m/%Y')}"
+        )
+    elif dt_inicio is not None:
+        rotulo_periodo = f"A partir de {dt_inicio.strftime('%d/%m/%Y')}"
+    elif dt_fim is not None:
+        rotulo_periodo = f"Até {dt_fim.strftime('%d/%m/%Y')}"
+    else:
+        rotulo_periodo = "Todo o histórico disponível"
 
     consulta: FiltroConsulta = {
         "origem": origem,
@@ -258,17 +275,25 @@ def carregar_detalhes_periodo(
     }
     cidadaos_unicos, encaminhamentos = listar_detalhes_periodo(pool, consulta)
 
+    if somente_duplicados:
+        cidadaos_unicos = [c for c in cidadaos_unicos if c["total_encaminhamentos"] > 1]
+        encaminhamentos = [e for e in encaminhamentos if e["duplicado_no_periodo"]]
+
+    total_reencam = sum(max(0, c["total_encaminhamentos"] - 1) for c in cidadaos_unicos)
+
     return {
         "nome_especialidade": nome_especialidade,
         "nome_unidade": nome_unidade,
         "rotulo_periodo": rotulo_periodo,
-        "data_inicio": dt_inicio.isoformat(),
-        "data_fim": dt_fim.isoformat(),
+        "data_inicio": dt_inicio.isoformat() if dt_inicio is not None else "",
+        "data_fim": dt_fim.isoformat() if dt_fim is not None else "",
         "agrupamento": agrupamento,
         "especialidade_param": filtro_limpo,
         "unidade_param": str(unidade_id) if unidade_id is not None else "",
+        "somente_duplicados": somente_duplicados,
         "total_solicitados": len(encaminhamentos),
         "total_cidadaos_unicos": len(cidadaos_unicos),
+        "total_reencaminhamentos_exibidos": total_reencam,
         "cidadaos_unicos": cidadaos_unicos,
         "encaminhamentos": encaminhamentos,
     }
@@ -296,6 +321,8 @@ def gerar_csv_serie_temporal(painel: PainelRelatorioDTO) -> str:
             "Encaminhamentos_Solicitados",
             "Cidadaos_Unicos",
             "Taxa_Duplicidade_Pct",
+            "Total_Atendimentos_APS",
+            "Taxa_Encaminhamento_Pct",
             "Encaminhamentos_Transacional",
             "Cidadaos_Unicos_Transacional",
             "Encaminhamentos_Analitico",
@@ -322,6 +349,8 @@ def gerar_csv_serie_temporal(painel: PainelRelatorioDTO) -> str:
                 ponto["encaminhamentos_solicitados"],
                 ponto["cidadaos_unicos"],
                 f"{ponto['taxa_duplicidade_pct']:.1f}",
+                ponto["total_atendimentos_aps"],
+                f"{ponto['taxa_encaminhamento_pct']:.2f}",
                 ponto["encaminhamentos_transacional"],
                 ponto["cidadaos_unicos_transacional"],
                 ponto["encaminhamentos_analitico"],

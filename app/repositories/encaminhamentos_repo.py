@@ -1,4 +1,4 @@
-"""Consultas DBA parametrizadas de encaminhamentos, cidadãos únicos e detalhamento."""
+"""Consultas DBA parametrizadas de encaminhamentos, resolutividade APS e detalhamento."""
 
 from datetime import date, datetime, timedelta
 from typing import Literal, TypedDict
@@ -29,6 +29,8 @@ class MetricasEspecialidade(TypedDict):
     encaminhamentos_solicitados: int
     cidadaos_unicos: int
     taxa_duplicidade_pct: float
+    total_atendimentos_aps: int
+    taxa_encaminhamento_pct: float
     divergencia_etl: int
     encaminhamentos_transacional: int
     cidadaos_unicos_transacional: int
@@ -53,6 +55,8 @@ class PontoSerieTemporal(TypedDict):
     encaminhamentos_solicitados: int
     cidadaos_unicos: int
     taxa_duplicidade_pct: float
+    total_atendimentos_aps: int
+    taxa_encaminhamento_pct: float
     encaminhamentos_transacional: int
     cidadaos_unicos_transacional: int
     encaminhamentos_analitico: int
@@ -226,6 +230,37 @@ _SQL_METRICAS_COMPLETO = """
             OR COALESCE(a.dt_encaminhamento, ap.dt_inicio, a.dt_inicio)::date
                <= %(data_fim)s::date
         )
+    ),
+    atend_aps_trans AS (
+        SELECT COUNT(DISTINCT a.co_seq_atend) AS total
+        FROM public.tb_atend a
+        WHERE (%(unidade_id)s::bigint IS NULL OR a.co_unidade_saude = %(unidade_id)s::bigint)
+          AND (%(data_inicio)s::date IS NULL OR a.dt_inicio::date >= %(data_inicio)s::date)
+          AND (%(data_fim)s::date IS NULL OR a.dt_inicio::date <= %(data_fim)s::date)
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.tb_atend_prof ap
+              WHERE ap.co_atend = a.co_seq_atend
+                AND COALESCE(ap.st_cancelado, 0) = 1
+          )
+    ),
+    atend_aps_analitico AS (
+        SELECT COUNT(DISTINCT COALESCE(fai.nu_uuid_ficha, fai.co_seq_fat_atd_ind::text)) AS total
+        FROM public.tb_fat_atendimento_individual fai
+        LEFT JOIN public.tb_dim_tempo dt ON dt.co_seq_dim_tempo = fai.co_dim_tempo
+        LEFT JOIN public.tb_dim_unidade_saude du
+               ON du.co_seq_dim_unidade_saude = fai.co_dim_unidade_saude_1
+        WHERE (
+            %(unidade_id)s::bigint IS NULL
+            OR EXISTS (
+                SELECT 1
+                FROM unidade_alvo ua
+                WHERE (ua.nu_cnes IS NOT NULL AND TRIM(COALESCE(du.nu_cnes, '')) = ua.nu_cnes)
+                   OR UPPER(TRIM(COALESCE(du.no_unidade_saude, ''))) = ua.no_unidade
+            )
+        )
+        AND (%(data_inicio)s::date IS NULL OR dt.dt_registro >= %(data_inicio)s::date)
+        AND (%(data_fim)s::date IS NULL OR dt.dt_registro <= %(data_fim)s::date)
     )
     SELECT
         (SELECT COUNT(DISTINCT co_seq_encaminhamento) FROM enc_trans_filtrado) AS enc_transacional,
@@ -234,6 +269,8 @@ _SQL_METRICAS_COMPLETO = """
         (SELECT COUNT(DISTINCT co_seq_fat_atd_ind_encaminham) FROM enc_analitico_filtrado)
             AS enc_analitico_destino,
         (SELECT COUNT(DISTINCT id_cidadao) FROM enc_analitico_filtrado) AS cid_analitico,
+        (SELECT total FROM atend_aps_trans) AS atend_aps_trans,
+        (SELECT total FROM atend_aps_analitico) AS atend_aps_analitico,
         (SELECT COUNT(DISTINCT fe.co_seq_fat_atd_ind_encaminham)
          FROM public.tb_fat_atd_ind_encaminhamentos fe
          LEFT JOIN public.tb_dim_cbo dc1 ON dc1.co_seq_dim_cbo = fe.co_dim_cbo_1
@@ -465,6 +502,45 @@ _SQL_SERIE_TEMPORAL = """
         FROM guias_filtradas
         WHERE dt_ref IS NOT NULL
         GROUP BY 1
+    ),
+    serie_atend_trans AS (
+        SELECT
+            DATE_TRUNC(%(trunc_unit)s, a.dt_inicio::timestamp)::date AS periodo,
+            COUNT(DISTINCT a.co_seq_atend) AS total_atend
+        FROM public.tb_atend a
+        WHERE a.dt_inicio IS NOT NULL
+          AND (%(unidade_id)s::bigint IS NULL OR a.co_unidade_saude = %(unidade_id)s::bigint)
+          AND (%(data_inicio)s::date IS NULL OR a.dt_inicio::date >= %(data_inicio)s::date)
+          AND (%(data_fim)s::date IS NULL OR a.dt_inicio::date <= %(data_fim)s::date)
+          AND NOT EXISTS (
+              SELECT 1
+              FROM public.tb_atend_prof ap
+              WHERE ap.co_atend = a.co_seq_atend
+                AND COALESCE(ap.st_cancelado, 0) = 1
+          )
+        GROUP BY 1
+    ),
+    serie_atend_analitico AS (
+        SELECT
+            DATE_TRUNC(%(trunc_unit)s, dt.dt_registro::timestamp)::date AS periodo,
+            COUNT(DISTINCT COALESCE(fai.nu_uuid_ficha, fai.co_seq_fat_atd_ind::text)) AS total_atend
+        FROM public.tb_fat_atendimento_individual fai
+        LEFT JOIN public.tb_dim_tempo dt ON dt.co_seq_dim_tempo = fai.co_dim_tempo
+        LEFT JOIN public.tb_dim_unidade_saude du
+               ON du.co_seq_dim_unidade_saude = fai.co_dim_unidade_saude_1
+        WHERE dt.dt_registro IS NOT NULL
+          AND (
+              %(unidade_id)s::bigint IS NULL
+              OR EXISTS (
+                  SELECT 1
+                  FROM unidade_alvo ua
+                  WHERE (ua.nu_cnes IS NOT NULL AND TRIM(COALESCE(du.nu_cnes, '')) = ua.nu_cnes)
+                     OR UPPER(TRIM(COALESCE(du.no_unidade_saude, ''))) = ua.no_unidade
+              )
+          )
+          AND (%(data_inicio)s::date IS NULL OR dt.dt_registro >= %(data_inicio)s::date)
+          AND (%(data_fim)s::date IS NULL OR dt.dt_registro <= %(data_fim)s::date)
+        GROUP BY 1
     )
     SELECT
         COALESCE(st.periodo, sa.periodo, sg.periodo) AS periodo,
@@ -472,10 +548,15 @@ _SQL_SERIE_TEMPORAL = """
         COALESCE(st.total_cid, 0) AS cid_transacional,
         COALESCE(sa.total_enc, 0) AS enc_analitico,
         COALESCE(sa.total_cid, 0) AS cid_analitico,
-        COALESCE(sg.total_guias, 0) AS guias_esus_reg
+        COALESCE(sg.total_guias, 0) AS guias_esus_reg,
+        COALESCE(sat.total_atend, 0) AS atend_aps_trans,
+        COALESCE(saa.total_atend, 0) AS atend_aps_analitico
     FROM serie_trans st
     FULL OUTER JOIN serie_analitico sa ON sa.periodo = st.periodo
     FULL OUTER JOIN serie_guias sg ON sg.periodo = COALESCE(st.periodo, sa.periodo)
+    LEFT JOIN serie_atend_trans sat ON sat.periodo = COALESCE(st.periodo, sa.periodo, sg.periodo)
+    LEFT JOIN serie_atend_analitico saa
+           ON saa.periodo = COALESCE(st.periodo, sa.periodo, sg.periodo)
     ORDER BY periodo DESC;
 """
 
@@ -692,8 +773,10 @@ def _calcular_indicador_executivo(
     cid_trans: int,
     enc_analitico: int,
     cid_analitico: int,
-) -> tuple[int, int, float]:
-    """Consolida solicitações, cidadãos únicos e taxa de duplicidade (%) sem inconsistência."""
+    atend_trans: int,
+    atend_analitico: int,
+) -> tuple[int, int, float, int, float]:
+    """Consolida solicitações, cidadãos únicos, duplicidade (%) e resolutividade APS (%)."""
     if enc_trans > 0:
         solicitados = enc_trans
         unicos = min(cid_trans, solicitados)
@@ -701,12 +784,15 @@ def _calcular_indicador_executivo(
         solicitados = enc_analitico
         unicos = min(cid_analitico, solicitados)
 
+    total_atend = atend_trans if atend_trans > 0 else atend_analitico
+
     if solicitados <= 0:
-        return 0, 0, 0.0
+        return 0, 0, 0.0, total_atend, 0.0
 
     repetidos = max(0, solicitados - unicos)
-    taxa = round((repetidos / solicitados) * 100.0, 1)
-    return solicitados, unicos, taxa
+    taxa_dup = round((repetidos / solicitados) * 100.0, 1)
+    taxa_enc = round((solicitados / total_atend) * 100.0, 2) if total_atend > 0 else 0.0
+    return solicitados, unicos, taxa_dup, total_atend, taxa_enc
 
 
 def apurar_metricas_e_serie(
@@ -731,6 +817,8 @@ def apurar_metricas_e_serie(
             "encaminhamentos_solicitados": 0,
             "cidadaos_unicos": 0,
             "taxa_duplicidade_pct": 0.0,
+            "total_atendimentos_aps": 0,
+            "taxa_encaminhamento_pct": 0.0,
             "divergencia_etl": 0,
             "encaminhamentos_transacional": 0,
             "cidadaos_unicos_transacional": 0,
@@ -749,7 +837,11 @@ def apurar_metricas_e_serie(
         cid_t = int(row_metrica["cid_transacional"] or 0)
         enc_a = int(row_metrica["enc_analitico_destino"] or 0)
         cid_a = int(row_metrica["cid_analitico"] or 0)
-        solicitados, unicos, taxa_dup = _calcular_indicador_executivo(enc_t, cid_t, enc_a, cid_a)
+        atd_t = int(row_metrica["atend_aps_trans"] or 0)
+        atd_a = int(row_metrica["atend_aps_analitico"] or 0)
+        solicitados, unicos, taxa_dup, total_atd, taxa_enc = _calcular_indicador_executivo(
+            enc_t, cid_t, enc_a, cid_a, atd_t, atd_a
+        )
 
         cbo_raw = row_metrica["cbo_associado"]
         nome_cbo_raw = row_metrica["nome_cbo_associado"]
@@ -757,6 +849,8 @@ def apurar_metricas_e_serie(
             "encaminhamentos_solicitados": solicitados,
             "cidadaos_unicos": unicos,
             "taxa_duplicidade_pct": taxa_dup,
+            "total_atendimentos_aps": total_atd,
+            "taxa_encaminhamento_pct": taxa_enc,
             "divergencia_etl": abs(enc_t - enc_a),
             "encaminhamentos_transacional": enc_t,
             "cidadaos_unicos_transacional": cid_t,
@@ -786,7 +880,11 @@ def apurar_metricas_e_serie(
         p_cid_t = int(item["cid_transacional"] or 0)
         p_enc_a = int(item["enc_analitico"] or 0)
         p_cid_a = int(item["cid_analitico"] or 0)
-        p_sol, p_uni, p_taxa = _calcular_indicador_executivo(p_enc_t, p_cid_t, p_enc_a, p_cid_a)
+        p_atd_t = int(item["atend_aps_trans"] or 0)
+        p_atd_a = int(item["atend_aps_analitico"] or 0)
+        p_sol, p_uni, p_taxa_dup, p_atd, p_taxa_enc = _calcular_indicador_executivo(
+            p_enc_t, p_cid_t, p_enc_a, p_cid_a, p_atd_t, p_atd_a
+        )
 
         serie.append(
             {
@@ -796,7 +894,9 @@ def apurar_metricas_e_serie(
                 "codigo_iso": codigo_iso,
                 "encaminhamentos_solicitados": p_sol,
                 "cidadaos_unicos": p_uni,
-                "taxa_duplicidade_pct": p_taxa,
+                "taxa_duplicidade_pct": p_taxa_dup,
+                "total_atendimentos_aps": p_atd,
+                "taxa_encaminhamento_pct": p_taxa_enc,
                 "encaminhamentos_transacional": p_enc_t,
                 "cidadaos_unicos_transacional": p_cid_t,
                 "encaminhamentos_analitico": p_enc_a,
